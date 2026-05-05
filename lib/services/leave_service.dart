@@ -18,6 +18,16 @@ class LeaveService extends BaseService {
     }
   }
 
+  // Delete personal pending application
+  Future<void> deleteApplication(String applicationId) async {
+    await supabase
+        .from('leave_applications')
+        .delete()
+        .eq('id', applicationId) // Match ID
+        .eq('faculty_id', userId) // Must be my own
+        .eq('status', 'pending'); // Only if pending
+  }
+
   // Authority: Fetch applications to review
   Future<List<LeaveApplication>> fetchApplicationsForAuthority(int authLevel) async {
     final metadata = supabase.auth.currentUser?.userMetadata ?? {};
@@ -65,9 +75,9 @@ class LeaveService extends BaseService {
         .from('leave_approvals')
         .select('''
           id, decision, decision_at,
-          leave_applications (
-            type:leave_type,
-            faculty:users (name, title)
+          leave_applications!inner (
+            leave_type,
+            faculty:users!inner (name, title, dept)
           )
         ''')
         .eq('decision_by', userId)

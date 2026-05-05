@@ -10,6 +10,7 @@ import '../services/leave_service.dart';
 import '../models/leave_application.dart';
 import '../widgets/header_card.dart';
 import '../widgets/mic_recorder_card.dart';
+import '../widgets/LeaveHistoryList.dart';
 
 class AuthorityHome extends StatefulWidget {
   const AuthorityHome({super.key});
@@ -33,17 +34,23 @@ class _AuthorityHomeState extends State<AuthorityHome> {
   final Set<String> _processedIds = {};
 
   late final authLevel = {
+    'Faculty': 1,
     'Associate Prof': 1,
     'Assistant Prof': 1,
-    'Dean': 3,
     'HOD': 2,
-    'Principal': 4,
-    'Vice Chancellor': 5,
-    'Registrar': 6
+    'Principal': 3,
+    'Registrar': 4,
+    'Admin': 100
   }[metadata['title']] ?? 1;
+
 
   final AudioPlayer _audioPlayer = AudioPlayer();
   String? _playingId;
+  Duration? _currentDuration;
+  Duration? _currentPosition;
+  late final RealtimeChannel _channel;
+  
+  final GlobalKey<LeaveHistoryListState> _historyKey = GlobalKey();
 
   late Future<List<LeaveApplication>> _pendingFuture;
   late Future<List<Map<String, dynamic>>> _historyFuture;
@@ -52,6 +59,31 @@ class _AuthorityHomeState extends State<AuthorityHome> {
   void initState() {
     super.initState();
     _refreshData();
+
+    _audioPlayer.onDurationChanged.listen((d) {
+      if (mounted) setState(() => _currentDuration = d);
+    });
+    _audioPlayer.onPositionChanged.listen((p) {
+      if (mounted) setState(() => _currentPosition = p);
+    });
+
+    _channel = Supabase.instance.client
+        .channel('authority_leave_applications')
+        .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'leave_applications',
+            callback: (payload) {
+              if (mounted) _refreshData();
+            })
+        .subscribe();
+  }
+
+  @override
+  void dispose() {
+    Supabase.instance.client.removeChannel(_channel);
+    _audioPlayer.dispose();
+    super.dispose();
   }
 
   void _refreshData() {
@@ -69,6 +101,7 @@ class _AuthorityHomeState extends State<AuthorityHome> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('$leaveType Leave Request Sent!')),
         );
+        _historyKey.currentState?.refresh();
       }
     } catch (e) {
       if (mounted) {
@@ -110,11 +143,19 @@ class _AuthorityHomeState extends State<AuthorityHome> {
   Future<void> _playVoice(LeaveApplication app) async {
     if (_playingId == app.id) {
       await _audioPlayer.stop();
-      setState(() => _playingId = null);
+      setState(() {
+        _playingId = null;
+        _currentDuration = null;
+        _currentPosition = null;
+      });
       return;
     }
 
-    setState(() => _playingId = app.id);
+    setState(() {
+      _playingId = app.id;
+      _currentDuration = null;
+      _currentPosition = null;
+    });
     try {
       final url = await _audioService.getFreshSasUrl(app.blobName);
       await _audioPlayer.play(UrlSource(url));
@@ -157,7 +198,7 @@ class _AuthorityHomeState extends State<AuthorityHome> {
   @override
   Widget build(BuildContext context) {
     return DefaultTabController(
-      length: 2,
+      length: 3,
       child: Scaffold(
         backgroundColor: const Color(0xFFF6F7FB),
         body: NestedScrollView(
@@ -192,18 +233,25 @@ class _AuthorityHomeState extends State<AuthorityHome> {
                     indicatorColor: Colors.indigo,
                     indicatorWeight: 3,
                     indicatorSize: TabBarIndicatorSize.tab,
+                    isScrollable: true,
                     dividerColor: const Color(0xFFF6F7FB),
                     tabs: [
                       Tab(
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.center,
-                          children: const [Icon(Icons.pending_actions_rounded), SizedBox(width: 8), Text("Pending")],
+                          children: const [Icon(Icons.person_rounded), SizedBox(width: 8), Text("My Leaves")],
                         ),
                       ),
                       Tab(
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.center,
-                          children: const [Icon(Icons.history_rounded), SizedBox(width: 8), Text("History")],
+                          children: const [Icon(Icons.pending_actions_rounded), SizedBox(width: 8), Text("Review Pending")],
+                        ),
+                      ),
+                      Tab(
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: const [Icon(Icons.history_rounded), SizedBox(width: 8), Text("Decision History")],
                         ),
                       ),
                     ],
@@ -214,6 +262,7 @@ class _AuthorityHomeState extends State<AuthorityHome> {
           },
           body: TabBarView(
             children: [
+              SingleChildScrollView(child: LeaveHistoryList(key: _historyKey)),
               RefreshIndicator(onRefresh: () async => _refreshData(), child: _buildPendingList()),
               RefreshIndicator(onRefresh: () async => _refreshData(), child: _buildHistoryList()),
             ],
@@ -243,6 +292,8 @@ class _AuthorityHomeState extends State<AuthorityHome> {
               app: app,
               isProcessed: _processedIds.contains(app.id),
               isPlaying: _playingId == app.id,
+              currentDuration: _playingId == app.id ? _currentDuration : null,
+              currentPosition: _playingId == app.id ? _currentPosition : null,
               onPlay: () => _playVoice(app),
               onGrant: () => _handleDecision(app, true),
               onReject: () => _handleDecision(app, false),
@@ -291,6 +342,8 @@ class _ApprovalCard extends StatelessWidget {
   final LeaveApplication app;
   final bool isPlaying;
   final bool isProcessed;
+  final Duration? currentDuration;
+  final Duration? currentPosition;
   final VoidCallback onPlay;
   final VoidCallback onGrant;
   final VoidCallback onReject;
@@ -299,10 +352,17 @@ class _ApprovalCard extends StatelessWidget {
     required this.app,
     required this.isPlaying,
     required this.isProcessed,
+    this.currentDuration,
+    this.currentPosition,
     required this.onPlay,
     required this.onGrant,
     required this.onReject,
   });
+
+  String _formatDuration(Duration d) {
+    String twoDigits(int n) => n.toString().padLeft(2, "0");
+    return "${twoDigits(d.inMinutes.remainder(60))}:${twoDigits(d.inSeconds.remainder(60))}";
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -321,7 +381,20 @@ class _ApprovalCard extends StatelessWidget {
               contentPadding: EdgeInsets.zero,
               leading: const CircleAvatar(child: Icon(Icons.person)),
               title: Text(app.name ?? "Unknown Applicant", style: const TextStyle(fontWeight: FontWeight.bold)),
-              subtitle: Text("${app.title ?? ''} • ${app.dept ?? ''}"),
+              subtitle: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text("${app.title ?? ''} • ${app.dept ?? ''}"),
+                  if (isPlaying && currentDuration != null && currentPosition != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(
+                        "${_formatDuration(currentPosition!)} / ${_formatDuration(currentDuration!)}",
+                        style: const TextStyle(fontSize: 12, color: Colors.indigo, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                ],
+              ),
               trailing: IconButton(
                 icon: Icon(isPlaying ? Icons.stop_circle : Icons.play_circle_fill, size: 44, color: Colors.indigo),
                 onPressed: onPlay,
@@ -376,14 +449,33 @@ class _HistoryCard extends StatelessWidget {
   final Map<String, dynamic> data;
   const _HistoryCard({required this.data});
 
+  String _extractAppName(dynamic appData) {
+    if (appData == null) return 'Unknown';
+    dynamic innerApp = appData is List ? (appData.isNotEmpty ? appData.first : null) : appData;
+    if (innerApp == null || innerApp is! Map) return 'Unknown';
+    
+    dynamic facultyData = innerApp['faculty'];
+    dynamic usr = facultyData is List ? (facultyData.isNotEmpty ? facultyData.first : null) : facultyData;
+    if (usr != null && usr is Map && usr.containsKey('name')) return usr['name'];
+    return 'Unknown';
+  }
+
+  String _extractType(dynamic appData) {
+    if (appData == null) return 'Leave';
+    dynamic innerApp = appData is List ? (appData.isNotEmpty ? appData.first : null) : appData;
+    if (innerApp == null || innerApp is! Map) return 'Leave';
+    return innerApp['type'] ?? 'Leave';
+  }
+
   @override
   Widget build(BuildContext context) {
     final application = data['leave_applications'];
-    final faculty = application?['faculty'];
+    final String facultyName = _extractAppName(application);
+    final String leaveType = _extractType(application);
     final String decision = data['decision'] ?? 'processed';
     final DateTime date = DateTime.parse(data['decision_at']).toLocal();
 
-    bool isGranted = decision.toLowerCase() == 'granted';
+    bool isGranted = decision.toLowerCase() == 'granted' || decision.toLowerCase() == 'approved';
 
     return Card(
       margin: const EdgeInsets.symmetric(vertical: 6, horizontal: 16),
@@ -398,8 +490,8 @@ class _HistoryCard extends StatelessWidget {
           color: isGranted ? Colors.green : Colors.red,
           size: 30,
         ),
-        title: Text('${faculty?['name'] ?? 'Unknown'}', style: const TextStyle(fontWeight: FontWeight.w600)),
-        subtitle: Text("${application?['type'] ?? 'Leave'} • ${date.day}/${date.month} ${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}"),
+        title: Text(facultyName, style: const TextStyle(fontWeight: FontWeight.w600)),
+        subtitle: Text("$leaveType Leave • ${date.day}/${date.month} ${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}"),
         trailing: Text(
           decision.toUpperCase(),
           style: TextStyle(

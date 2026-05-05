@@ -17,29 +17,41 @@ class _AdminScreenState extends State<AdminScreen> {
   final _adminService = AdminService();
   final _authService = AuthService();
 
-  // Controllers
+  // Controllers for Add User
   final TextEditingController _nameController = TextEditingController();
   final TextEditingController _emailController = TextEditingController();
   final TextEditingController _passwordController = TextEditingController();
   final TextEditingController _phoneController = TextEditingController();
 
-  // Form State
+  // State
   String _selectedDepartment = 'CSE';
-  String _selectedTitle = 'Associate Prof';
+  String _selectedTitle = 'Faculty';
   bool _isLoading = false;
 
-  // Metadata for Header
-  late final metadata = Supabase.instance.client.auth.currentUser?.userMetadata ?? {};
-  late final adminName = metadata['name'] ?? 'Admin User';
+  late Future<List<Map<String, dynamic>>> _usersFuture;
+  late Future<List<Map<String, dynamic>>> _applicationsFuture;
+  late Future<List<Map<String, dynamic>>> _approvalsFuture;
 
-  final List<String> _departments = ['CSE', 'ECE', 'CIVIL', 'MECH', 'CHEM', 'IT', 'EEE', 'Executives', 'Administration'];
-  final List<String> _titles = ['Associate Prof', 'Assistant Prof', 'Dean', 'HOD', 'Principal', 'Vice Chancellor', 'Registrar', 'Admin'];
+  final List<String> _departments = ['CSE', 'ECE', 'IT', 'MECH', 'CIVIL', 'EEE', 'Administration'];
+  final List<String> _titles = ['Faculty', 'HOD', 'Principal', 'Registrar', 'Admin'];
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshAll();
+  }
+
+  void _refreshAll() {
+    setState(() {
+      _usersFuture = _adminService.fetchUsers();
+      _applicationsFuture = _adminService.fetchAllApplications();
+      _approvalsFuture = _adminService.fetchAllApprovals();
+    });
+  }
 
   Future<void> _handleRegister() async {
     if (!_formKey.currentState!.validate()) return;
-
     setState(() => _isLoading = true);
-
     try {
       await _adminService.createUser(
         name: _nameController.text.trim(),
@@ -49,114 +61,81 @@ class _AdminScreenState extends State<AdminScreen> {
         title: _selectedTitle,
         department: _selectedDepartment,
       );
-
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('User registered successfully!'), backgroundColor: Colors.green),
-        );
-        _formKey.currentState!.reset();
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('User Created!'), backgroundColor: Colors.green));
+        _nameController.clear();
+        _emailController.clear();
+        _passwordController.clear();
+        _phoneController.clear();
+        _refreshAll();
       }
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Registration failed: $e'), backgroundColor: Colors.red),
-        );
-      }
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
   }
 
-  Future<void> _handleLogout(BuildContext context) async {
+  Future<void> _handleDeleteUser(Map<String, dynamic> user) async {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Logout'),
-        content: const Text('Are you sure you want to sign out?'),
+        title: const Text('Delete User'),
+        content: Text('Are you sure you want to delete ${user['name']}? This action is permanent.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Logout', style: TextStyle(color: Colors.red)),
-          ),
+          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Delete', style: TextStyle(color: Colors.red))),
         ],
       ),
     );
 
     if (confirm == true) {
-      await _authService.signOut();
-      if (context.mounted) {
-        Navigator.pushAndRemoveUntil(
-          context,
-          MaterialPageRoute(builder: (context) => const LoginScreen()),
-              (route) => false,
-        );
+      try {
+        await _adminService.deleteUser(user['uid']);
+        _refreshAll();
+      } catch (e) {
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed: $e')));
       }
     }
   }
 
   @override
-  void dispose() {
-    _nameController.dispose();
-    _emailController.dispose();
-    _passwordController.dispose();
-    _phoneController.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: const Color(0xFFF6F7FB),
-      body: SingleChildScrollView(
-        child: Column(
+    final metadata = Supabase.instance.client.auth.currentUser?.userMetadata ?? {};
+    final adminName = metadata['name'] ?? 'Admin';
+
+    return DefaultTabController(
+      length: 3,
+      child: Scaffold(
+        backgroundColor: const Color(0xFFF6F7FB),
+        body: Column(
           children: [
             HeaderCard(
               name: adminName,
-              title: 'Administrator',
-              department: 'Management',
-              onLogout: () => _handleLogout(context),
+              title: 'System Administrator',
+              department: 'IT Cell',
+              onLogout: () async {
+                await _authService.signOut();
+                if (mounted) Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const LoginScreen()));
+              },
             ),
-            Padding(
-              padding: const EdgeInsets.all(24.0),
-              child: Form(
-                key: _formKey,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    const Text("Register New Staff", style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Colors.indigo)),
-                    const SizedBox(height: 24),
-
-                    _buildInputField(_nameController, "Full Name", Icons.person_outline),
-                    const SizedBox(height: 16),
-                    _buildInputField(_emailController, "Email Address", Icons.email_outlined, keyboardType: TextInputType.emailAddress),
-                    const SizedBox(height: 16),
-                    _buildInputField(_passwordController, "Initial Password", Icons.lock_outline, isPassword: true),
-                    const SizedBox(height: 16),
-                    _buildInputField(_phoneController, "Phone Number", Icons.phone_outlined, keyboardType: TextInputType.phone),
-
-                    const SizedBox(height: 24),
-                    _buildDropdown("Designation", _selectedTitle, _titles, (v) => setState(() => _selectedTitle = v!)),
-                    const SizedBox(height: 16),
-                    _buildDropdown("Department", _selectedDepartment, _departments, (v) => setState(() => _selectedDepartment = v!)),
-
-                    const SizedBox(height: 32),
-                    SizedBox(
-                      height: 55,
-                      child: ElevatedButton(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.indigo,
-                          foregroundColor: Colors.white,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                        ),
-                        onPressed: _isLoading ? null : _handleRegister,
-                        child: _isLoading
-                            ? const CircularProgressIndicator(color: Colors.white)
-                            : const Text('CREATE ACCOUNT', style: TextStyle(fontWeight: FontWeight.bold, letterSpacing: 1.1)),
-                      ),
-                    ),
-                  ],
-                ),
+            const TabBar(
+              labelColor: Colors.indigo,
+              unselectedLabelColor: Colors.grey,
+              indicatorColor: Colors.indigo,
+              tabs: [
+                Tab(icon: Icon(Icons.analytics_outlined), text: 'Data'),
+                Tab(icon: Icon(Icons.people_outline), text: 'Users'),
+                Tab(icon: Icon(Icons.person_add_alt_1), text: 'Add'),
+              ],
+            ),
+            Expanded(
+              child: TabBarView(
+                children: [
+                  _buildAnalyticsTab(),
+                  _buildUserManagementTab(),
+                  _buildAddUserTab(),
+                ],
               ),
             ),
           ],
@@ -165,11 +144,215 @@ class _AdminScreenState extends State<AdminScreen> {
     );
   }
 
-  Widget _buildInputField(TextEditingController controller, String label, IconData icon, {bool isPassword = false, TextInputType? keyboardType}) {
+  Widget _buildAnalyticsTab() {
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _buildStatCard(),
+          const SizedBox(height: 24),
+          const Text("Recent Activity", style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 12),
+          FutureBuilder<List<Map<String, dynamic>>>(
+            future: _applicationsFuture,
+            builder: (context, snapshot) {
+              if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
+              final apps = snapshot.data!;
+              return ListView.builder(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                itemCount: apps.length > 5 ? 5 : apps.length,
+              itemBuilder: (context, i) {
+                final app = apps[i];
+                final faculty = app['faculty'] is List ? app['faculty'][0] : app['faculty'];
+                return Card(
+                  child: ListTile(
+                    title: Text(faculty?['name'] ?? 'Unknown', style: const TextStyle(fontWeight: FontWeight.bold)),
+                    subtitle: Text("${app['leave_type']} • At: ${_getLevelName(app['current_level'])}"),
+                    trailing: _getStatusBadge(app['status']),
+                  ),
+                );
+              },
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStatCard() {
+    return FutureBuilder(
+      future: Future.wait([_usersFuture, _applicationsFuture]),
+      builder: (context, AsyncSnapshot<List<dynamic>> snapshot) {
+        if (!snapshot.hasData) return const SizedBox();
+        final usersCount = snapshot.data![0].length;
+        final appsCount = snapshot.data![1].length;
+        
+        return Row(
+          children: [
+            Expanded(child: _statItem("Total Users", usersCount.toString(), Icons.people, Colors.blue)),
+            const SizedBox(width: 16),
+            Expanded(child: _statItem("Applications", appsCount.toString(), Icons.description, Colors.orange)),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _statItem(String label, String value, IconData icon, Color color) {
+    return Container(
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(16)),
+      child: Column(
+        children: [
+          Icon(icon, color: color, size: 30),
+          const SizedBox(height: 8),
+          Text(value, style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
+          Text(label, style: const TextStyle(color: Colors.grey)),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildUserManagementTab() {
+    return FutureBuilder(
+      future: Future.wait([_usersFuture, _applicationsFuture]),
+      builder: (context, AsyncSnapshot<List<dynamic>> snapshot) {
+        if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
+        if (snapshot.hasError) return Center(child: Text("Error: ${snapshot.error}"));
+
+        final List<Map<String, dynamic>> users = List<Map<String, dynamic>>.from(snapshot.data![0]);
+        final List<Map<String, dynamic>> allApps = List<Map<String, dynamic>>.from(snapshot.data![1]);
+
+        return ListView.builder(
+          itemCount: users.length,
+          itemBuilder: (context, i) {
+            final u = users[i];
+            final userApps = allApps.where((a) => a['faculty_id'] == u['uid']).toList();
+
+            return Card(
+              margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: ListTile(
+                leading: CircleAvatar(
+                  backgroundColor: Colors.indigo.shade50,
+                  child: Text(u['name'][0], style: const TextStyle(color: Colors.indigo, fontWeight: FontWeight.bold)),
+                ),
+                title: Text(u['name'], style: const TextStyle(fontWeight: FontWeight.bold)),
+                subtitle: Text("${u['title']} • ${u['dept']}\nSent: ${userApps.length} request(s)"),
+                isThreeLine: true,
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(icon: const Icon(Icons.edit, color: Colors.blue), onPressed: () => _showEditDialog(u)),
+                    IconButton(icon: const Icon(Icons.delete, color: Colors.red), onPressed: () => _handleDeleteUser(u)),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  void _showEditDialog(Map<String, dynamic> user) {
+    final nameCtrl = TextEditingController(text: user['name']);
+    final phoneCtrl = TextEditingController(text: user['phone']);
+    String dept = user['dept'];
+    String title = user['title'];
+
+    showDialog(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Text("Edit User"),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: "Full Name")),
+                TextField(controller: phoneCtrl, decoration: const InputDecoration(labelText: "Phone")),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  value: dept,
+                  items: _departments.map((d) => DropdownMenuItem(value: d, child: Text(d))).toList(),
+                  onChanged: (v) => setDialogState(() => dept = v!),
+                  decoration: const InputDecoration(labelText: "Department"),
+                ),
+                DropdownButtonFormField<String>(
+                  value: title,
+                  items: _titles.map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
+                  onChanged: (v) => setDialogState(() => title = v!),
+                  decoration: const InputDecoration(labelText: "Designation"),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context), child: const Text("Cancel")),
+            ElevatedButton(
+              onPressed: () async {
+                await _adminService.updateUser(user['uid'], {
+                  'name': nameCtrl.text,
+                  'phone': phoneCtrl.text,
+                  'dept': dept,
+                  'title': title,
+                });
+                Navigator.pop(context);
+                _refreshAll();
+              },
+              child: const Text("Save Changes"),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAddUserTab() {
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(24),
+      child: Form(
+        key: _formKey,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text("Create New Staff Account", style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 24),
+            _buildInputField(_nameController, "Full Name", Icons.person_outline),
+            const SizedBox(height: 16),
+            _buildInputField(_emailController, "Email Address", Icons.email_outlined),
+            const SizedBox(height: 16),
+            _buildInputField(_passwordController, "Initial Password", Icons.lock_outline, isPassword: true),
+            const SizedBox(height: 16),
+            _buildInputField(_phoneController, "Phone Number", Icons.phone_outlined),
+            const SizedBox(height: 24),
+            _buildDropdown("Designation", _selectedTitle, _titles, (v) => setState(() => _selectedTitle = v!)),
+            const SizedBox(height: 16),
+            _buildDropdown("Department", _selectedDepartment, _departments, (v) => setState(() => _selectedDepartment = v!)),
+            const SizedBox(height: 32),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.indigo,
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(vertical: 16),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              ),
+              onPressed: _isLoading ? null : _handleRegister,
+              child: _isLoading ? const CircularProgressIndicator(color: Colors.white) : const Text("REGISTER USER"),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildInputField(TextEditingController controller, String label, IconData icon, {bool isPassword = false}) {
     return TextFormField(
       controller: controller,
       obscureText: isPassword,
-      keyboardType: keyboardType,
       decoration: InputDecoration(
         labelText: label,
         prefixIcon: Icon(icon, color: Colors.indigo),
@@ -177,21 +360,35 @@ class _AdminScreenState extends State<AdminScreen> {
         filled: true,
         fillColor: Colors.white,
       ),
-      validator: (v) => (v == null || v.isEmpty) ? 'Required field' : null,
+      validator: (v) => (v == null || v.isEmpty) ? 'Required' : null,
     );
   }
 
   Widget _buildDropdown(String label, String value, List<String> items, Function(String?) onChanged) {
     return DropdownButtonFormField<String>(
       value: value,
-      decoration: InputDecoration(
-        labelText: label,
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-        filled: true,
-        fillColor: Colors.white,
-      ),
-      items: items.map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
+      items: items.map((i) => DropdownMenuItem(value: i, child: Text(i))).toList(),
       onChanged: onChanged,
+      decoration: InputDecoration(labelText: label, border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)), filled: true, fillColor: Colors.white),
+    );
+  }
+
+  String _getLevelName(dynamic level) {
+    if (level == 2 || level == "2") return 'HOD';
+    if (level == 3 || level == "3") return 'Principal';
+    if (level == 4 || level == "4") return 'Registrar';
+    if (level == 100 || level == "100") return 'Admin';
+    return 'Faculty';
+  }
+
+  Widget _getStatusBadge(String status) {
+    Color color = Colors.orange;
+    if (status.toLowerCase() == 'approved') color = Colors.green;
+    if (status.toLowerCase() == 'rejected') color = Colors.red;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(color: color.withOpacity(0.1), borderRadius: BorderRadius.circular(8)),
+      child: Text(status.toUpperCase(), style: TextStyle(color: color, fontSize: 10, fontWeight: FontWeight.bold)),
     );
   }
 }

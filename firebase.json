@@ -1,0 +1,1 @@
+{"flutter":{"platforms":{"android":{"default":{"projectId":"voicw-leave","appId":"1:694118805151:android:0c1d6433c2828e2578bcaa","fileOutput":"android/app/google-services.json"}},"dart":{"lib/firebase_options.dart":{"projectId":"voicw-leave","configurations":{"android":"1:694118805151:android:0c1d6433c2828e2578bcaa","ios":"1:694118805151:ios:b02bfdb54792504478bcaa"}}}}}}

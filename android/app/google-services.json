@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "694118805151",
+    "project_id": "voicw-leave",
+    "storage_bucket": "voicw-leave.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:694118805151:android:0c1d6433c2828e2578bcaa",
+        "android_client_info": {
+          "package_name": "com.jntugv.voiceleave"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyC0K19WesJFGWVgAF311vYRkxgOlQbdWJM"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

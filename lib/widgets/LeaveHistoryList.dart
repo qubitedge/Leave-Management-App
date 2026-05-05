@@ -1,5 +1,6 @@
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../models/leave_application.dart';
 import '../services/audio_service.dart';
@@ -20,14 +21,35 @@ class LeaveHistoryListState extends State<LeaveHistoryList> {
 
   String? _currentlyPlayingId;
   bool _isLoadingAudio = false;
+  Duration? _currentDuration;
+  Duration? _currentPosition;
 
   // Store the future in a variable to allow refreshing
   late Future<List<LeaveApplication>> _applicationsFuture;
+  late final RealtimeChannel _channel;
 
   @override
   void initState() {
     super.initState();
     _applicationsFuture = _leaveService.fetchMyApplications();
+
+    _listAudioPlayer.onDurationChanged.listen((d) {
+      if (mounted) setState(() => _currentDuration = d);
+    });
+    _listAudioPlayer.onPositionChanged.listen((p) {
+      if (mounted) setState(() => _currentPosition = p);
+    });
+
+    _channel = Supabase.instance.client
+        .channel('faculty_leave_applications')
+        .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'leave_applications',
+            callback: (payload) {
+              if (mounted) refresh();
+            })
+        .subscribe();
   }
 
   /// Public method to refresh the list from outside (e.g., from FacultyHome)
@@ -48,6 +70,8 @@ class LeaveHistoryListState extends State<LeaveHistoryList> {
       setState(() {
         _isLoadingAudio = true;
         _currentlyPlayingId = app.id;
+        _currentDuration = null;
+        _currentPosition = null;
       });
 
       // Use new AudioService to get SAS URL
@@ -70,8 +94,43 @@ class LeaveHistoryListState extends State<LeaveHistoryList> {
     }
   }
 
+  Future<void> _handleDelete(String id) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete Request'),
+        content: const Text('Are you sure you want to delete this pending request?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete', style: TextStyle(color: Colors.red)),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm == true) {
+      try {
+        await _leaveService.deleteApplication(id);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Application Deleted")));
+          refresh();
+        }
+      } catch (e) {
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text("Failed to delete: $e")));
+      }
+    }
+  }
+
+  String _formatDuration(Duration d) {
+    String twoDigits(int n) => n.toString().padLeft(2, "0");
+    return "${twoDigits(d.inMinutes.remainder(60))}:${twoDigits(d.inSeconds.remainder(60))}";
+  }
+
   @override
   void dispose() {
+    Supabase.instance.client.removeChannel(_channel);
     _listAudioPlayer.dispose();
     super.dispose();
   }
@@ -130,9 +189,25 @@ class LeaveHistoryListState extends State<LeaveHistoryList> {
                         fontWeight: FontWeight.w600,
                       ),
                     ),
+                    if (isPlaying && _currentDuration != null && _currentPosition != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Text(
+                          "${_formatDuration(_currentPosition!)} / ${_formatDuration(_currentDuration!)}",
+                          style: const TextStyle(fontSize: 12, color: Colors.indigo, fontWeight: FontWeight.bold),
+                        ),
+                      ),
                   ],
                 ),
-                trailing: IconButton(
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (app.status.toLowerCase() == 'pending')
+                      IconButton(
+                        icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
+                        onPressed: () => _handleDelete(app.id),
+                      ),
+                    IconButton(
                   icon: _isLoadingAudio && isPlaying
                       ? const SizedBox(
                     width: 24,
@@ -146,6 +221,8 @@ class LeaveHistoryListState extends State<LeaveHistoryList> {
                   ),
                   onPressed: () => _playApplicationAudio(app),
                 ),
+              ],
+            ),
               ),
             );
           },

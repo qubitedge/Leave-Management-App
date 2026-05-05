@@ -23,12 +23,14 @@ class LeaveApplication {
   });
 
   factory LeaveApplication.fromJson(Map<String, dynamic> json) {
-    // Check if faculty_id is a Map (from a join) or just a String (regular select)
+    // Check if faculty_id is a Map (from a join) or just a List (some join variations)
     final facultyData = json['faculty'];
     Map<String, dynamic>? userData;
 
     if (facultyData is Map<String, dynamic>) {
       userData = facultyData;
+    } else if (facultyData is List && facultyData.isNotEmpty) {
+      userData = facultyData.first;
     }
 
     return LeaveApplication(
@@ -38,7 +40,6 @@ class LeaveApplication {
       level: json['current_level'] ?? 1,
       blobName: json['voice_blob_name'] ?? '',
       createdAt: DateTime.parse(json['created_at']),
-      // If userData is null (because faculty_id was just a string), these become null
       name: userData?['name'],
       dept: userData?['dept'],
       title: userData?['title'],
@@ -48,9 +49,10 @@ class LeaveApplication {
   String get levelTitle {
     switch (level) {
       case 2: return 'HOD';
-      case 3: return 'Dean';
-      case 4: return 'Principal';
-      default: return 'Management';
+      case 3: return 'Principal';
+      case 4: return 'Registrar';
+      case 100: return 'Admin';
+      default: return 'Faculty';
     }
   }
 }
