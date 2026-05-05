@@ -4,10 +4,10 @@ abstract class BaseService {
   final SupabaseClient supabase = Supabase.instance.client;
 
   // Toggle between Local and Production
-  static const bool useProduction = false; 
+  static const bool useProduction = true; 
 
   static const String localUrl = 'http://192.168.29.231:5000';
-  static const String productionUrl = 'https://voice-backend-6lsq.onrender.com';
+  static const String productionUrl = 'https://leave-management-backend-i4nj.onrender.com';
 
   static String get baseUrl => useProduction ? productionUrl : localUrl;
   String get userId => supabase.auth.currentUser?.id ?? '';
