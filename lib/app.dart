@@ -5,6 +5,7 @@ import 'package:voiceleave/screens/authority_home.dart';
 import 'package:voiceleave/screens/faculty_home.dart';
 import 'package:voiceleave/screens/login_screen.dart';
 import 'package:voiceleave/screens/signup_screen.dart';
+import 'package:voiceleave/theme.dart';
 
 /// Lets notifications show a message from outside any screen
 final messengerKey = GlobalKey<ScaffoldMessengerState>();
@@ -18,7 +19,7 @@ class VoiceLeave extends StatelessWidget {
       title: 'VoiceLeave',
       scaffoldMessengerKey: messengerKey,
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(useMaterial3: true),
+      theme: buildTheme(),
       initialRoute: '/',
       routes: {
         '/': (_) => const AuthGate(),
@@ -64,21 +65,11 @@ class AuthGate extends StatelessWidget {
           // showing the login screen again as if nothing happened.
             return Scaffold(
               body: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Padding(
-                      padding: EdgeInsets.all(24),
-                      child: Text(
-                        'Your account is not set up yet.\nPlease contact the IT Cell.',
-                        textAlign: TextAlign.center,
-                      ),
-                    ),
-                    TextButton(
-                      onPressed: () => Supabase.instance.client.auth.signOut(),
-                      child: const Text('Sign out'),
-                    ),
-                  ],
+                child: Notice(
+                  'Your account is not set up yet',
+                  'Contact the IT Cell and ask them to add your role.',
+                  action: 'Sign out',
+                  onAction: () => Supabase.instance.client.auth.signOut(),
                 ),
               ),
             );

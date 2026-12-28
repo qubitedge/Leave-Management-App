@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../services/auth_service.dart';
+import '../theme.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -18,11 +19,15 @@ class _LoginScreenState extends State<LoginScreen> {
 
   bool _isLoading = false;
   bool _obscurePassword = true;
+  String? _error;
 
   Future<void> _handleLogin() async {
     if (!_formKey.currentState!.validate()) return;
 
-    setState(() => _isLoading = true);
+    setState(() {
+      _isLoading = true;
+      _error = null;
+    });
 
     try {
       await _authService.signInWithPhoneAndPassword(
@@ -35,23 +40,16 @@ class _LoginScreenState extends State<LoginScreen> {
       Navigator.pushReplacementNamed(context, '/');
 
     } on AuthException catch (e) {
-      _showError(e.message);
+      _showError(e.code == 'invalid_credentials' ? "That phone number and password don't match." : e.message);
     } catch (e) {
-      _showError('An unexpected error occurred. Please try again.');
+      _showError('Could not sign in. Check your internet connection and try again.');
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
   }
 
   void _showError(String message) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(message),
-        backgroundColor: Colors.redAccent,
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
+    if (mounted) setState(() => _error = message);
   }
 
   @override
@@ -63,113 +61,95 @@ class _LoginScreenState extends State<LoginScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
     return Scaffold(
-      backgroundColor: const Color(0xFFF6F7FB),
-      body: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24.0),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              const Icon(Icons.record_voice_over_rounded, size: 80, color: Colors.indigo),
-              const SizedBox(height: 16),
-              const Text(
-                "VoiceLeave",
-                style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: Colors.indigo),
-              ),
-              const Text("JNTUGV Leave Management System", style: TextStyle(color: Colors.grey)),
-              const SizedBox(height: 40),
-
-              Card(
-                elevation: 0,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(20),
-                  side: BorderSide(color: Colors.grey.shade200),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.all(24.0),
-                  child: Form(
-                    key: _formKey,
-                    child: Column(
-                      children: [
-                        // --- PHONE FIELD ---
-                        _buildTextField(
-                          controller: _phoneController,
-                          label: "Phone Number",
-                          hint: "+91 9876543210",
-                          icon: Icons.phone_android,
-                          keyboardType: TextInputType.phone,
-                          validator: (v) => (v == null || v.length < 10) ? 'Enter a valid phone number' : null,
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: Form(
+                key: _formKey,
+                child: AutofillGroup(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const Align(
+                        alignment: Alignment.centerLeft,
+                        child: CircleAvatar(
+                          radius: 44,
+                          backgroundColor: Colors.white,
+                          child: Padding(
+                            padding: EdgeInsets.all(6),
+                            child: Image(
+                              image: AssetImage('assets/jntu_logo.jpeg'),
+                              semanticLabel: 'JNTU-GV seal',
+                            ),
+                          ),
                         ),
-                        const SizedBox(height: 20),
-
-                        // --- PASSWORD FIELD ---
-                        _buildTextField(
-                          controller: _passwordController,
-                          label: "Password",
-                          icon: Icons.lock_outline,
-                          obscureText: _obscurePassword,
+                      ),
+                      const SizedBox(height: 20),
+                      Text('VoiceLeave', style: text.headlineMedium!.copyWith(color: Brand.seal)),
+                      Text('Leave requests for JNTU-GV staff', style: text.bodyLarge!.copyWith(color: Brand.muted)),
+                      const SizedBox(height: 32),
+                      TextFormField(
+                        controller: _phoneController,
+                        keyboardType: TextInputType.phone,
+                        textInputAction: TextInputAction.next,
+                        autofillHints: const [AutofillHints.telephoneNumber],
+                        decoration: const InputDecoration(labelText: 'Phone number', hintText: '98765 43210'),
+                        validator: (v) => (v ?? '').replaceAll(RegExp(r'\D'), '').length < 10
+                            ? 'Enter all 10 digits of your phone number'
+                            : null,
+                      ),
+                      const SizedBox(height: 16),
+                      TextFormField(
+                        controller: _passwordController,
+                        obscureText: _obscurePassword,
+                        textInputAction: TextInputAction.done,
+                        autofillHints: const [AutofillHints.password],
+                        onFieldSubmitted: (_) => _isLoading ? null : _handleLogin(),
+                        decoration: InputDecoration(
+                          labelText: 'Password',
                           suffixIcon: IconButton(
-                            icon: Icon(_obscurePassword ? Icons.visibility_off : Icons.visibility),
+                            tooltip: _obscurePassword ? 'Show password' : 'Hide password',
+                            icon: Icon(_obscurePassword ? Icons.visibility_rounded : Icons.visibility_off_rounded),
                             onPressed: () => setState(() => _obscurePassword = !_obscurePassword),
                           ),
-                          validator: (v) => (v == null || v.length < 6) ? 'Password must be at least 6 characters' : null,
                         ),
-
-                        const SizedBox(height: 30),
-
-                        // --- LOGIN BUTTON ---
-                        SizedBox(
-                          width: double.infinity,
-                          height: 55,
-                          child: ElevatedButton(
-                            onPressed: _isLoading ? null : _handleLogin,
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: Colors.indigo,
-                              foregroundColor: Colors.white,
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                              elevation: 0,
-                            ),
-                            child: _isLoading
-                                ? const CircularProgressIndicator(color: Colors.white)
-                                : const Text("Login", style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                        validator: (v) => (v ?? '').isEmpty ? 'Enter your password' : null,
+                      ),
+                      if (_error != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 16),
+                          child: Semantics(
+                            liveRegion: true,
+                            child: Text(_error!, style: text.bodyLarge!.copyWith(color: Brand.rose)),
                           ),
                         ),
-                      ],
-                    ),
+                      const SizedBox(height: 24),
+                      FilledButton(
+                        onPressed: _isLoading ? null : _handleLogin,
+                        child: _isLoading
+                            ? const SizedBox.square(
+                                dimension: 22,
+                                child: CircularProgressIndicator(strokeWidth: 3, semanticsLabel: 'Signing in'),
+                              )
+                            : const Text('Sign in'),
+                      ),
+                      const SizedBox(height: 20),
+                      const Text(
+                        'Forgot your password? Contact the IT Cell.',
+                        style: TextStyle(color: Brand.muted),
+                      ),
+                    ],
                   ),
                 ),
               ),
-            ],
+            ),
           ),
         ),
-      ),
-    );
-  }
-
-  Widget _buildTextField({
-    required TextEditingController controller,
-    required String label,
-    required IconData icon,
-    String? hint,
-    bool obscureText = false,
-    Widget? suffixIcon,
-    TextInputType? keyboardType,
-    String? Function(String?)? validator,
-  }) {
-    return TextFormField(
-      controller: controller,
-      obscureText: obscureText,
-      keyboardType: keyboardType,
-      validator: validator,
-      decoration: InputDecoration(
-        labelText: label,
-        hintText: hint,
-        prefixIcon: Icon(icon, color: Colors.indigo),
-        suffixIcon: suffixIcon,
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-        filled: true,
-        fillColor: const Color(0xFFF6F7FB),
       ),
     );
   }

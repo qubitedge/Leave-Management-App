@@ -54,17 +54,17 @@ class LeaveApplication {
     );
   }
 
-  /// "4 Jan – 6 Jan · 3 days". Null for requests from before dates were recorded.
-  String? get dates {
-    final from = fromDate, to = toDate;
-    if (from == null || to == null) return null;
-    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    String show(DateTime d) => '${d.day} ${months[d.month - 1]}';
-    // UTC, so a clock change can't turn 3 days into 2
-    final days = DateTime.utc(to.year, to.month, to.day)
-            .difference(DateTime.utc(from.year, from.month, from.day))
-            .inDays + 1;
-    return days == 1 ? '${show(from)} · 1 day' : '${show(from)} – ${show(to)} · $days days';
+  /// Null for requests from before dates were recorded.
+  String? get dates => fromDate == null || toDate == null ? null : leaveDates(fromDate!, toDate!);
+
+  bool get isPending => status.toLowerCase() == 'pending';
+  bool get isRejected => status.toLowerCase() == 'rejected';
+
+  /// What the applicant wants to know: who has it, or how it ended
+  String get statusText {
+    if (isRejected) return 'Rejected';
+    if (!isPending) return 'Approved';
+    return level > 1 ? 'Waiting for $levelTitle' : 'Waiting';
   }
 
   String get levelTitle {
@@ -77,3 +77,23 @@ class LeaveApplication {
     }
   }
 }
+
+/// "4 Jan – 6 Jan · 3 days"
+String leaveDates(DateTime from, DateTime to) {
+  // UTC, so a clock change can't turn 3 days into 2
+  final days = DateTime.utc(to.year, to.month, to.day)
+          .difference(DateTime.utc(from.year, from.month, from.day))
+          .inDays + 1;
+  return days == 1 ? '${shortDate(from)} · 1 day' : '${shortDate(from)} – ${shortDate(to)} · $days days';
+}
+
+/// "4 Jan", or "4 Jan 2025" when it isn't this year or next
+String shortDate(DateTime d) {
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  final day = '${d.day} ${months[d.month - 1]}';
+  return d.year < DateTime.now().year ? '$day ${d.year}' : day;
+}
+
+/// Who a request goes to. The server decides this too; here it is only shown.
+String reviewerFor(String? title) =>
+    const {'hod': 'Principal', 'principal': 'Registrar', 'registrar': 'Admin'}[title?.trim().toLowerCase()] ?? 'HOD';

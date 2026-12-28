@@ -47,10 +47,12 @@ void main() {
 
     var succeed = false;
     var sends = 0;
+    String? sentType;
     DateTimeRange? sentDates;
     await tester.pumpWidget(MaterialApp(
-      home: Scaffold(body: Center(child: MicRecorderCard(onSubmit: (_, _, dates) async {
+      home: Scaffold(body: SingleChildScrollView(child: MicRecorderCard(sendTo: 'HOD', onSubmit: (_, type, dates) async {
         sends++;
+        sentType = type;
         sentDates = dates;
         return succeed;
       }))),
@@ -61,43 +63,57 @@ void main() {
       await tester.pump(const Duration(milliseconds: 500));
     }
 
-    Future<void> submit() async {
-      await tester.tap(find.text('Submit'));
-      await settle();
-      await settle(); // the menu has to finish sliding in
-      await tester.tap(find.text('Medical Leave'));
-      await settle();
-      await settle();
-      // One day of leave: the same day twice
-      final today = find.text('${DateTime.now().day}').first;
-      await tester.tap(today);
-      await tester.pump();
-      await tester.tap(today);
-      await tester.pump();
-      await tester.tap(find.text('Send'));
-      await settle();
-      await settle();
-    }
+    VoidCallback? send() => tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Send to HOD')).onPressed;
 
     await tester.tap(find.byTooltip('Start recording'));
     await settle();
-    await tester.tap(find.byTooltip('Stop recording'));
+    // An impatient double tap must not lose the recording
+    final stop = tester.widget<IconButton>(find.byType(IconButton)).onPressed!;
+    stop();
+    stop();
     await settle();
-    expect(find.text('Submit'), findsOneWidget);
+    expect(recorderCalls.where((c) => c == 'stop'), hasLength(1));
+    expect(find.text('Your recording'), findsOneWidget);
 
-    // Tapping elsewhere on the card must not start over and wipe the recording
-    await tester.tap(find.text('Request Leave'));
+    // Recording again replaces the recording, so it asks first
+    await tester.tap(find.text('Record again'));
+    await settle();
+    await tester.tap(find.text('Cancel'));
     await settle();
     expect(recorderCalls.where((c) => c == 'start'), hasLength(1));
 
-    await submit();
-    expect(find.text('Submit'), findsOneWidget, reason: 'upload failed, keep the recording');
-    expect(sends, 1);
-    expect(sentDates!.start, sentDates!.end);
+    // Nothing can be sent without a type and dates
+    expect(send(), isNull);
+    await tester.tap(find.text('Medical'));
+    await settle();
+    expect(send(), isNull);
 
+    await tester.tap(find.text('Choose dates'));
+    await settle();
+    await settle();
+    // One day of leave: the same day twice
+    final today = find.text('${DateTime.now().day}').first;
+    await tester.tap(today);
+    await tester.pump();
+    await tester.tap(today);
+    await tester.pump();
+    await tester.tap(find.text('Done'));
+    await settle();
+    await settle();
+
+    await tester.tap(find.text('Send to HOD'));
+    await settle();
+    expect(sends, 1);
+    expect(sentType, 'Medical');
+    expect(sentDates!.start, sentDates!.end);
+    expect(find.text('Your recording'), findsOneWidget, reason: 'upload failed, keep the recording');
+
+    // Type and dates are kept too: trying again is one tap
     succeed = true;
-    await submit();
+    await tester.tap(find.text('Send to HOD'));
+    await settle();
     expect(sends, 2);
-    expect(find.text('Submit'), findsNothing);
+    expect(find.text('Your recording'), findsNothing);
+    expect(find.byTooltip('Start recording'), findsOneWidget);
   });
 }

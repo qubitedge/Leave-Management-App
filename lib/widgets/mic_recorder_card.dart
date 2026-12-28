@@ -1,72 +1,54 @@
 import 'dart:async';
+import 'dart:math';
+
+import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:record/record.dart';
-import 'package:audioplayers/audioplayers.dart';
 
+import '../models/leave_application.dart';
+import '../theme.dart';
+import 'voice_player.dart';
+
+/// Record, then choose the type and dates, then send. One step after another, in one place.
 class MicRecorderCard extends StatefulWidget {
   /// Returns true once the request is safely sent. The recording is kept until then.
   final Future<bool> Function(String path, String leaveType, DateTimeRange dates) onSubmit;
-  final bool isUploading;
 
-  const MicRecorderCard({
-    super.key,
-    required this.onSubmit,
-    this.isUploading = false,
-  });
+  /// Who the request goes to, such as "HOD"
+  final String sendTo;
+
+  const MicRecorderCard({super.key, required this.onSubmit, required this.sendTo});
 
   @override
   State<MicRecorderCard> createState() => _MicRecorderCardState();
 }
 
-class _MicRecorderCardState extends State<MicRecorderCard> with SingleTickerProviderStateMixin {
+class _MicRecorderCardState extends State<MicRecorderCard> {
   final AudioRecorder _recorder = AudioRecorder();
-  final AudioPlayer _audioPlayer = AudioPlayer();
+  final _elapsed = Stopwatch();
+  Timer? _ticker;
 
-  bool _isRecording = false;
-  String? _lastRecordedPath;
-  late AnimationController _animationController;
+  /// How loud the voice was, 0 to 1, ten times a second
+  final List<double> _loudness = [];
 
-  Duration _audioDuration = Duration.zero;
-  Duration _audioPosition = Duration.zero;
-  bool _isPlaying = false;
+  String? _path;
+  String? _type;
+  DateTimeRange? _dates;
+  bool _sending = false;
 
-  @override
-  void initState() {
-    super.initState();
-    _animationController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 800),
-      lowerBound: 1.0,
-      upperBound: 1.05,
-    );
-
-    _audioPlayer.onDurationChanged.listen((d) {
-      if (mounted) setState(() => _audioDuration = d);
-    });
-    _audioPlayer.onPositionChanged.listen((p) {
-      if (mounted) setState(() => _audioPosition = p);
-    });
-    _audioPlayer.onPlayerComplete.listen((event) {
-      if (!mounted) return;
-      setState(() {
-        _isPlaying = false;
-        _audioPosition = Duration.zero;
-      });
-    });
-  }
+  bool get _isRecording => _ticker != null;
 
   @override
   void dispose() {
+    _ticker?.cancel();
     _recorder.dispose();
-    _audioPlayer.dispose();
-    _animationController.dispose();
     super.dispose();
   }
 
-  Future<void> _toggleRecording() async {
-    if (!_isRecording && !await _recorder.hasPermission()) {
+  Future<void> _start() async {
+    if (!await _recorder.hasPermission()) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -76,191 +58,235 @@ class _MicRecorderCardState extends State<MicRecorderCard> with SingleTickerProv
       );
       return;
     }
-
-    if (_isRecording) {
-      final path = await _recorder.stop();
-      if (!mounted) return;
-      _animationController.stop();
-      _animationController.reset();
-      setState(() {
-        _isRecording = false;
-        _lastRecordedPath = path;
-      });
-    } else {
-      final dir = await getTemporaryDirectory();
-      final filePath = '${dir.path}/voice_${DateTime.now().millisecondsSinceEpoch}.m4a';
-      await _recorder.start(
-        const RecordConfig(encoder: AudioEncoder.aacLc),
-        path: filePath,
-      );
-      await _audioPlayer.stop();
-      if (!mounted) return;
-      setState(() {
-        _isRecording = true;
-        _isPlaying = false;
-        _audioPosition = Duration.zero;
-        _lastRecordedPath = null;
-      });
-      _animationController.repeat(reverse: true);
-    }
-  }
-
-  Future<void> _playRecording() async {
-    if (_lastRecordedPath == null) return;
-    if (_isPlaying) {
-      await _audioPlayer.pause();
-      setState(() => _isPlaying = false);
-    } else {
-      await _audioPlayer.play(DeviceFileSource(_lastRecordedPath!));
-      setState(() => _isPlaying = true);
-    }
-  }
-
-  String _formatTime(Duration d) {
-    String twoDigits(int n) => n.toString().padLeft(2, '0');
-    return "${twoDigits(d.inMinutes.remainder(60))}:${twoDigits(d.inSeconds.remainder(60))}";
-  }
-
-  Future<void> _showLeaveTypePicker() async {
-    final String? selectedType = await showModalBottomSheet<String>(
-      context: context,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-      builder: (context) => Container(
-        padding: const EdgeInsets.symmetric(vertical: 20),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text('Select Leave Type', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-            ListTile(
-              leading: const Icon(Icons.beach_access, color: Colors.orange),
-              title: const Text('Casual Leave'),
-              onTap: () => Navigator.pop(context, 'Casual'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.medical_services, color: Colors.red),
-              title: const Text('Medical Leave'),
-              onTap: () => Navigator.pop(context, 'Medical'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.flight_takeoff, color: Colors.blue),
-              title: const Text('Vacation Leave'),
-              onTap: () => Navigator.pop(context, 'Vacation'),
-            ),
-          ],
-        ),
-      ),
+    await VoicePlayer.stop();
+    final dir = await getTemporaryDirectory();
+    await _recorder.start(
+      const RecordConfig(encoder: AudioEncoder.aacLc),
+      path: '${dir.path}/voice_${DateTime.now().millisecondsSinceEpoch}.m4a',
     );
+    if (!mounted) return;
+    _loudness.clear();
+    _elapsed
+      ..reset()
+      ..start();
+    _ticker?.cancel();
+    setState(() {
+      _path = null;
+      _ticker = Timer.periodic(const Duration(milliseconds: 100), (_) => _measure());
+    });
+  }
 
-    final path = _lastRecordedPath;
-    if (selectedType == null || path == null || !mounted) return;
+  Future<void> _measure() async {
+    final decibels = (await _recorder.getAmplitude()).current;
+    if (!mounted || !_isRecording) return;
+    // Speech is roughly -45 to 0 dB
+    setState(() => _loudness.add(((decibels + 45) / 45).clamp(0.0, 1.0)));
+  }
 
+  Future<void> _stop() async {
+    // A second tap would get no file back and lose the recording
+    if (!_ticker!.isActive) return;
+    _ticker!.cancel();
+    _elapsed.stop();
+    final path = await _recorder.stop();
+    if (!mounted) return;
+    setState(() {
+      _ticker = null;
+      _path = path;
+    });
+  }
+
+  Future<void> _recordAgain() async {
+    final sure = await confirm(
+      context,
+      title: 'Record again?',
+      text: 'Your new recording replaces this one.',
+      action: 'Record again',
+    );
+    if (sure) await _start();
+  }
+
+  Future<void> _chooseDates() async {
     final now = DateTime.now();
     final dates = await showDateRangePicker(
       context: context,
+      initialDateRange: _dates,
       // Sick leave is often filed afterwards
-      firstDate: now.subtract(const Duration(days: 60)),
+      firstDate: DateUtils.dateOnly(now.subtract(const Duration(days: 60))),
       lastDate: now.add(const Duration(days: 365)),
-      helpText: 'When are you on leave? For one day, tap it twice.',
-      saveText: 'Send',
+      helpText: 'For one day, tap it twice',
+      saveText: 'Done',
     );
-    if (dates == null) return;
+    if (dates != null && mounted) setState(() => _dates = dates);
+  }
 
-    await _audioPlayer.stop();
-    final sent = await widget.onSubmit(path, selectedType, dates);
+  Future<void> _send() async {
+    setState(() => _sending = true);
+    await VoicePlayer.stop();
+    final sent = await widget.onSubmit(_path!, _type!, _dates!);
     if (!mounted) return;
     setState(() {
-      _isPlaying = false;
-      if (sent) _lastRecordedPath = null;
+      _sending = false;
+      if (sent) _path = _type = _dates = null;
     });
   }
 
   @override
-  Widget build(BuildContext context) {
-    return AnimatedBuilder(
-        animation: _animationController,
-        builder: (context, child) {
-          return Transform.scale(
-            scale: _isRecording ? _animationController.value : 1.0,
-            child: Container(
-              // Grows with the content, so large system fonts don't cut off the buttons
-              constraints: const BoxConstraints(minHeight: 380),
-              width: 300,
-              padding: const EdgeInsets.all(20),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(24),
-                boxShadow: [
-                  BoxShadow(
-                    color: _isRecording ? Colors.indigoAccent.withOpacity(0.4) : Colors.black.withOpacity(0.08),
-                    blurRadius: _isRecording ? 30 : 20,
-                  ),
-                ],
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  const Text('Request Leave', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w500)),
-                  const SizedBox(height: 20),
-                  IconButton.filled(
-                    tooltip: _isRecording ? 'Stop recording' : 'Start recording',
-                    onPressed: widget.isUploading ? null : _toggleRecording,
-                    iconSize: 60,
-                    style: IconButton.styleFrom(
-                      fixedSize: const Size(100, 100),
-                      backgroundColor: Colors.indigo,
-                      foregroundColor: Colors.white,
-                    ),
-                    icon: Icon(_isRecording ? Icons.stop_rounded : Icons.mic_rounded),
-                  ),
-                  const SizedBox(height: 16),
-                  Text(
-                    _isRecording
-                        ? 'Recording... tap to stop'
-                        : _lastRecordedPath != null
-                            ? 'Tap the mic to record again'
-                            : 'Tap to Record', style: const TextStyle(fontSize: 16)),
+  Widget build(BuildContext context) => _path == null ? _buildRecorder(context) : _buildDetails(context);
 
-                  if (!_isRecording && _lastRecordedPath != null) ...[
-                    Slider(
-                      min: 0,
-                      max: _audioDuration.inMilliseconds.toDouble().clamp(1, double.infinity),
-                      value: _audioPosition.inMilliseconds.toDouble().clamp(0, _audioDuration.inMilliseconds.toDouble()),
-                      onChanged: (v) => _audioPlayer.seek(Duration(milliseconds: v.toInt())),
-                      activeColor: Colors.indigo,
-                    ),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [Text(_formatTime(_audioPosition)), Text(_formatTime(_audioDuration))],
-                    ),
-                    const SizedBox(height: 10),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        IconButton.filledTonal(
-                          onPressed: _playRecording,
-                          icon: Icon(_isPlaying ? Icons.pause : Icons.play_arrow),
-                        ),
-                        const SizedBox(width: 20),
-                        widget.isUploading
-                            ? const CircularProgressIndicator()
-                            : ElevatedButton.icon(
-                          icon: const Icon(Icons.send),
-                          onPressed: _showLeaveTypePicker,
-                          label: const Text("Submit"),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.greenAccent.shade100,
-                            foregroundColor: Colors.green.shade900,
-                          ),
-                        ),
-                      ],
-                    )
-                  ],
-                ],
+  Widget _buildRecorder(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(24, 24, 24, 28),
+      decoration: BoxDecoration(color: Brand.seal, borderRadius: BorderRadius.circular(28)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text('Request leave', style: text.titleLarge!.copyWith(color: Colors.white)),
+          const SizedBox(height: 4),
+          const Text(
+            'Say why you need leave, in your own words. You choose the type and dates next.',
+            style: TextStyle(color: Color(0xFFD6DFFA)),
+          ),
+          const SizedBox(height: 20),
+          ExcludeSemantics(
+            child: SizedBox(height: 56, child: CustomPaint(painter: _VoiceWave(_loudness, _loudness.length))),
+          ),
+          const SizedBox(height: 20),
+          Center(
+            child: IconButton.filled(
+              tooltip: _isRecording ? 'Stop recording' : 'Start recording',
+              onPressed: _isRecording ? _stop : _start,
+              iconSize: 44,
+              style: IconButton.styleFrom(
+                fixedSize: const Size(96, 96),
+                backgroundColor: _isRecording ? Brand.rose : Colors.white,
+                foregroundColor: _isRecording ? Colors.white : Brand.seal,
               ),
+              icon: Icon(_isRecording ? Icons.stop_rounded : Icons.mic_rounded),
             ),
-          );
-        },
+          ),
+          const SizedBox(height: 12),
+          Text(
+            _isRecording ? '${clock(_elapsed.elapsed)}  Tap to finish' : 'Tap to record',
+            textAlign: TextAlign.center,
+            style: text.titleMedium!.copyWith(
+              color: Colors.white,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
+      ),
     );
   }
+
+  Widget _buildDetails(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final path = _path!;
+    final ready = _type != null && _dates != null;
+    final dates = _dates == null ? null : leaveDates(_dates!.start, _dates!.end);
+
+    return Panel(
+      padding: const EdgeInsets.all(20),
+      child: AbsorbPointer(
+        absorbing: _sending,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(child: Text('Your recording', style: text.titleMedium)),
+                TextButton(onPressed: _recordAgain, child: const Text('Record again')),
+              ],
+            ),
+            VoicePlayer(id: path, load: () async => DeviceFileSource(path)),
+            const SizedBox(height: 20),
+            Text('Type of leave', style: text.titleMedium),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                for (final type in const ['Casual', 'Medical', 'Vacation'])
+                  ChoiceChip(
+                    label: Text(type),
+                    selected: _type == type,
+                    onSelected: (_) => setState(() => _type = type),
+                    showCheckmark: false,
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                    selectedColor: Brand.blue,
+                    labelStyle: TextStyle(
+                      fontFamily: 'PlusJakartaSans',
+                      fontWeight: FontWeight.w600,
+                      color: _type == type ? Colors.white : Brand.ink,
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 20),
+            Text('Dates', style: text.titleMedium),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: _chooseDates,
+              style: OutlinedButton.styleFrom(
+                alignment: Alignment.centerLeft,
+                foregroundColor: dates == null ? Brand.blue : Brand.ink,
+              ),
+              icon: const Icon(Icons.calendar_today_rounded, size: 20),
+              label: Text(dates ?? 'Choose dates'),
+            ),
+            const SizedBox(height: 24),
+            FilledButton(
+              onPressed: ready ? _send : null,
+              child: _sending
+                  ? const SizedBox.square(
+                      dimension: 22,
+                      child: CircularProgressIndicator(strokeWidth: 3, color: Colors.white, semanticsLabel: 'Sending'),
+                    )
+                  : Text('Send to ${widget.sendTo}'),
+            ),
+            if (!ready)
+              const Padding(
+                padding: EdgeInsets.only(top: 8),
+                child: Text(
+                  'Choose the type and dates to send.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Brand.muted),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Draws the person's own voice as it is recorded, newest on the right.
+/// A flat line while speaking means the microphone can't hear them.
+class _VoiceWave extends CustomPainter {
+  final List<double> loudness;
+
+  /// The list is changed in place, so its length tells whether to draw again
+  final int count;
+  _VoiceWave(this.loudness, this.count);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const step = 7.0;
+    final paint = Paint()
+      ..strokeWidth = 4
+      ..strokeCap = StrokeCap.round;
+    final bars = size.width ~/ step;
+    for (var i = 0; i < bars; i++) {
+      final at = count - 1 - i;
+      final level = at < 0 ? 0.0 : loudness[at];
+      paint.color = at < 0 ? const Color(0x55FFFFFF) : Colors.white;
+      final x = size.width - step / 2 - i * step;
+      final half = max(0.5, level * (size.height - 4) / 2);
+      canvas.drawLine(Offset(x, size.height / 2 - half), Offset(x, size.height / 2 + half), paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_VoiceWave old) => old.count != count;
 }

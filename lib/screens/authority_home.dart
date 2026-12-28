@@ -1,17 +1,17 @@
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import 'package:voiceleave/screens/login_screen.dart';
-
-// Import the new services
-import '../services/audio_service.dart';
-import '../services/leave_service.dart';
 
 import '../models/leave_application.dart';
+import '../services/audio_service.dart';
+import '../services/leave_service.dart';
+import '../theme.dart';
 import '../widgets/header_card.dart';
-import '../widgets/mic_recorder_card.dart';
-import '../widgets/LeaveHistoryList.dart';
+import '../widgets/leave_status.dart';
+import '../widgets/my_leave.dart';
+import '../widgets/voice_player.dart';
 
+/// For HODs, the Principal, the Registrar and admins. Opens on the requests waiting for them.
 class AuthorityHome extends StatefulWidget {
   const AuthorityHome({super.key});
 
@@ -20,20 +20,11 @@ class AuthorityHome extends StatefulWidget {
 }
 
 class _AuthorityHomeState extends State<AuthorityHome> {
-  // Initialize new services
   final AudioService _audioService = AudioService();
   final LeaveService _leaveService = LeaveService();
 
-  final user = Supabase.instance.client.auth.currentUser;
-  late final metadata = user?.userMetadata ?? {};
-  late final name = metadata['name'] ?? 'Faculty';
-  late final title = metadata['title'] ?? '';
-  late final dept = metadata['dept'] ?? '';
-
-  bool _uploading = false;
-  final Set<String> _processedIds = {};
-
-  late final authLevel = {
+  final _metadata = Supabase.instance.client.auth.currentUser?.userMetadata ?? {};
+  late final _reviewLevel = {
     'Faculty': 1,
     'Associate Prof': 1,
     'Assistant Prof': 1,
@@ -41,498 +32,269 @@ class _AuthorityHomeState extends State<AuthorityHome> {
     'Principal': 3,
     'Registrar': 4,
     'Admin': 100
-  }[metadata['title']] ?? (metadata['role'] == 'admin' ? 100 : 1);
+  }[_metadata['title']] ?? (_metadata['role'] == 'admin' ? 100 : 1);
 
+  int _tab = 0;
 
-  final AudioPlayer _audioPlayer = AudioPlayer();
-  String? _playingId;
-  Duration? _currentDuration;
-  Duration? _currentPosition;
+  /// Decided here a moment ago. Hidden straight away instead of after the next reload.
+  final Set<String> _decidedIds = {};
+
   late final RealtimeChannel _channel;
-  
-  final GlobalKey<LeaveHistoryListState> _historyKey = GlobalKey();
-
   late Future<List<LeaveApplication>> _pendingFuture;
-  late Future<List<Map<String, dynamic>>> _historyFuture;
+  late Future<List<Map<String, dynamic>>> _decidedFuture;
 
   @override
   void initState() {
     super.initState();
-    _refreshData();
-
-    _audioPlayer.onDurationChanged.listen((d) {
-      if (mounted) setState(() => _currentDuration = d);
-    });
-    _audioPlayer.onPositionChanged.listen((p) {
-      if (mounted) setState(() => _currentPosition = p);
-    });
-    _audioPlayer.onPlayerComplete.listen((_) {
-      if (mounted) setState(() => _playingId = null);
-    });
-
+    _refresh();
     _channel = Supabase.instance.client
         .channel('authority_leave_applications')
         .onPostgresChanges(
             event: PostgresChangeEvent.all,
             schema: 'public',
             table: 'leave_applications',
-            callback: (payload) {
-              if (mounted) _refreshData();
-            })
+            callback: (_) => _refresh())
         .subscribe();
   }
 
   @override
   void dispose() {
     Supabase.instance.client.removeChannel(_channel);
-    _audioPlayer.dispose();
     super.dispose();
   }
 
-  void _refreshData() {
+  Future<void> _refresh() async {
+    if (!mounted) return;
     setState(() {
-      _pendingFuture = _leaveService.fetchApplicationsForAuthority(authLevel);
-      // ignore(): a tab that isn't open yet has nobody listening for the error.
-      // The tab still shows it once opened.
-      _pendingFuture.ignore();
-      _historyFuture = _leaveService.fetchAuthorityHistory()..ignore();
+      _pendingFuture = _leaveService.fetchApplicationsForAuthority(_reviewLevel)..ignore();
+      _decidedFuture = _leaveService.fetchAuthorityHistory()..ignore();
     });
   }
 
-  Future<bool> _handleVoiceSubmit(String path, String leaveType, DateTimeRange dates) async {
-    setState(() => _uploading = true);
-    try {
-      await _audioService.uploadAudio(path, leaveType: leaveType, dates: dates);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('$leaveType Leave Request Sent!')),
-        );
-        _historyKey.currentState?.refresh();
-      }
-      return true;
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Not sent: $e\nYour recording is still here.')),
-        );
-      }
-      return false;
-    } finally {
-      if (mounted) setState(() => _uploading = false);
-    }
+  Future<void> _approve(LeaveApplication app) async {
+    final sure = await confirm(
+      context,
+      title: "Approve ${app.name ?? 'this person'}'s leave?",
+      text: '${app.type} leave, ${app.dates ?? 'dates not given'}. You cannot undo this.',
+      action: 'Approve',
+    );
+    if (sure) await _decide(app, true);
   }
 
-  Future<void> _handleReject(LeaveApplication app) async {
+  Future<void> _reject(LeaveApplication app) async {
     var reason = '';
-    final confirmed = await showDialog<bool>(
+    final sure = await showDialog<bool>(
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
-          title: Text("Reject ${app.name ?? 'this'}'s request?"),
+          scrollable: true,
+          title: Text("Reject ${app.name ?? 'this person'}'s leave?"),
           content: TextField(
             autofocus: true,
             maxLength: 500,
             minLines: 2,
             maxLines: 5,
             textCapitalization: TextCapitalization.sentences,
-            decoration: const InputDecoration(labelText: 'Reason', helperText: 'The applicant will see this'),
+            decoration: InputDecoration(labelText: 'Reason', helperText: '${app.name ?? 'The applicant'} will see this'),
             onChanged: (text) => setDialogState(() => reason = text.trim()),
           ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-            TextButton(
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: Brand.rose),
               onPressed: reason.isEmpty ? null : () => Navigator.pop(context, true),
-              child: const Text('Reject request'),
+              child: const Text('Reject'),
             ),
           ],
         ),
       ),
     );
-    if (confirmed == true) await _handleDecision(app, false, reason);
+    if (sure == true) await _decide(app, false, reason);
   }
 
-  Future<void> _handleDecision(LeaveApplication app, bool isGranted, [String? reason]) async {
-    setState(() => _processedIds.add(app.id));
-
+  Future<void> _decide(LeaveApplication app, bool approve, [String? reason]) async {
+    setState(() => _decidedIds.add(app.id));
     try {
-      await _leaveService.decide(app.id, approve: isGranted, reason: reason);
-
+      await _leaveService.decide(app.id, approve: approve, reason: reason);
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(isGranted ? "Application Granted" : "Application Rejected")),
-        );
+        showMessage(context, "${app.name ?? 'The applicant'}'s leave was ${approve ? 'approved' : 'rejected'}.");
       }
     } catch (e) {
-      _processedIds.remove(app.id);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text("Action failed: $e")));
-      }
+      _decidedIds.remove(app.id);
+      if (mounted) showMessage(context, 'Not saved. $e');
     }
-    if (mounted) _refreshData();
+    _refresh();
   }
 
-  Future<void> _playVoice(LeaveApplication app) async {
-    if (_playingId == app.id) {
-      await _audioPlayer.stop();
-      setState(() {
-        _playingId = null;
-        _currentDuration = null;
-        _currentPosition = null;
-      });
-      return;
-    }
+  @override
+  Widget build(BuildContext context) => FutureBuilder<List<LeaveApplication>>(
+        future: _pendingFuture,
+        builder: (context, snapshot) {
+          final waiting = snapshot.data?.where((app) => !_decidedIds.contains(app.id)).toList();
+          final count = waiting?.length ?? 0;
+          return Scaffold(
+            appBar: HeaderCard.me(),
+            // Keeps every tab alive: switching must not throw away a recording
+            body: IndexedStack(
+              index: _tab,
+              children: [
+                _buildToReview(waiting, snapshot.hasError),
+                const MyLeave(),
+                _buildDecided(),
+              ],
+            ),
+            bottomNavigationBar: NavigationBar(
+              selectedIndex: _tab,
+              onDestinationSelected: (tab) {
+                VoicePlayer.stop();
+                setState(() => _tab = tab);
+              },
+              destinations: [
+                NavigationDestination(
+                  icon: Badge.count(
+                    count: count,
+                    isLabelVisible: count > 0,
+                    backgroundColor: Brand.rose,
+                    child: const Icon(Icons.inbox_rounded),
+                  ),
+                  label: 'To review',
+                ),
+                const NavigationDestination(icon: Icon(Icons.mic_rounded), label: 'My leave'),
+                const NavigationDestination(icon: Icon(Icons.fact_check_rounded), label: 'Decided'),
+              ],
+            ),
+          );
+        },
+      );
 
-    setState(() {
-      _playingId = app.id;
-      _currentDuration = null;
-      _currentPosition = null;
-    });
-    try {
-      final url = await _audioService.getFreshSasUrl(app.blobName);
-      await _audioPlayer.play(UrlSource(url));
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _playingId = null);
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not play the recording: $e')));
+  // Always a list: pull-to-refresh only works on something that scrolls
+  Widget _page(String heading, List<Widget> children) => RefreshIndicator(
+        onRefresh: _refresh,
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 32),
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Text(heading, style: Theme.of(context).textTheme.titleLarge),
+            ),
+            ...children,
+          ],
+        ),
+      );
+
+  static const _loading = Padding(padding: EdgeInsets.all(40), child: Center(child: CircularProgressIndicator()));
+
+  Widget _buildToReview(List<LeaveApplication>? waiting, bool failed) {
+    if (failed) {
+      return _page('To review', [
+        Panel(child: Notice('Could not load the requests.', 'Check your internet connection.', onAction: _refresh)),
+      ]);
     }
+    if (waiting == null) return _page('To review', const [_loading]);
+    if (waiting.isEmpty) {
+      return _page('To review', const [
+        Panel(child: Notice('Nothing to review', 'New requests appear here by themselves.')),
+      ]);
+    }
+    return _page(waiting.length == 1 ? '1 request to review' : '${waiting.length} requests to review', [
+      for (final app in waiting)
+        Padding(
+          key: ValueKey(app.id),
+          padding: const EdgeInsets.only(bottom: 12),
+          child: _buildRequest(app),
+        ),
+    ]);
   }
 
-  Future<void> _handleLogout(BuildContext context) async {
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Logout'),
-        content: const Text('Are you sure you want to sign out?'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Logout', style: TextStyle(color: Colors.red)),
+  Widget _buildRequest(LeaveApplication app) {
+    final text = Theme.of(context).textTheme;
+    return Panel(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(app.name ?? 'Unknown applicant', style: text.titleLarge!.copyWith(fontSize: 18)),
+          Text(
+            [app.title, app.dept].whereType<String>().join(', '),
+            style: const TextStyle(color: Brand.muted),
+          ),
+          const SizedBox(height: 12),
+          Text('${app.type} leave', style: text.titleMedium),
+          Text(app.dates ?? 'Dates not given', style: text.bodyLarge),
+          Text('Sent ${shortDate(app.createdAt)}', style: const TextStyle(color: Brand.muted)),
+          const SizedBox(height: 8),
+          VoicePlayer(
+            id: app.blobName,
+            load: () async => UrlSource(await _audioService.getFreshSasUrl(app.blobName)),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  style: OutlinedButton.styleFrom(foregroundColor: Brand.rose),
+                  onPressed: () => _reject(app),
+                  child: const Text('Reject'),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(child: FilledButton(onPressed: () => _approve(app), child: const Text('Approve'))),
+            ],
           ),
         ],
       ),
     );
-
-    if (confirm == true) {
-      await Supabase.instance.client.auth.signOut();
-      if (context.mounted) {
-        Navigator.pushAndRemoveUntil(
-          context,
-          MaterialPageRoute(builder: (context) => const LoginScreen()),
-              (route) => false,
-        );
-      }
-    }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return DefaultTabController(
-      length: 3,
-      child: Scaffold(
-        backgroundColor: const Color(0xFFF6F7FB),
-        body: NestedScrollView(
-          headerSliverBuilder: (BuildContext context, bool innerBoxIsScrolled) {
-            return [
-              SliverToBoxAdapter(
+  Widget _buildDecided() => FutureBuilder<List<Map<String, dynamic>>>(
+        future: _decidedFuture,
+        builder: (context, snapshot) {
+          final decisions = snapshot.data;
+          return _page('Decided by you', [
+            if (snapshot.hasError)
+              Panel(child: Notice('Could not load your decisions.', 'Check your internet connection.', onAction: _refresh))
+            else if (decisions == null)
+              _loading
+            else if (decisions.isEmpty)
+              const Panel(child: Notice('No decisions yet', 'Requests you approve or reject are listed here.'))
+            else
+              Panel(
                 child: Column(
                   children: [
-                    HeaderCard(
-                      name: name,
-                      title: title,
-                      department: dept,
-                      onLogout: () => _handleLogout(context),
-                    ),
-                    const SizedBox(height: 20),
-                    Center(
-                      child: MicRecorderCard(
-                        isUploading: _uploading,
-                        onSubmit: _handleVoiceSubmit,
-                      ),
-                    ),
-                    const SizedBox(height: 20),
+                    for (final (i, decision) in decisions.indexed) ...[
+                      if (i > 0) const Divider(),
+                      _buildDecision(decision),
+                    ],
                   ],
                 ),
               ),
-              SliverPersistentHeader(
-                pinned: true,
-                delegate: _SliverAppBarDelegate(
-                  TabBar(
-                    labelColor: Colors.indigo,
-                    unselectedLabelColor: Colors.grey,
-                    indicatorColor: Colors.indigo,
-                    indicatorWeight: 3,
-                    indicatorSize: TabBarIndicatorSize.tab,
-                    isScrollable: true,
-                    dividerColor: const Color(0xFFF6F7FB),
-                    tabs: [
-                      Tab(
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: const [Icon(Icons.person_rounded), SizedBox(width: 8), Text("My Leaves")],
-                        ),
-                      ),
-                      Tab(
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: const [Icon(Icons.pending_actions_rounded), SizedBox(width: 8), Text("Review Pending")],
-                        ),
-                      ),
-                      Tab(
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: const [Icon(Icons.history_rounded), SizedBox(width: 8), Text("Decision History")],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ];
-          },
-          body: TabBarView(
-            children: [
-              SingleChildScrollView(child: LeaveHistoryList(key: _historyKey)),
-              RefreshIndicator(onRefresh: () async => _refreshData(), child: _buildPendingList()),
-              RefreshIndicator(onRefresh: () async => _refreshData(), child: _buildHistoryList()),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  // A list, not a Center: pull-to-refresh only works on something that scrolls
-  Widget _emptyList(String text) => ListView(
-        padding: const EdgeInsets.all(40),
-        children: [Text(text, textAlign: TextAlign.center)],
+          ]);
+        },
       );
 
-  Widget _buildPendingList() {
-    return FutureBuilder<List<LeaveApplication>>(
-      future: _pendingFuture,
-      builder: (context, snapshot) {
-        // Keep showing the old list while a refresh is running
-        if (snapshot.connectionState == ConnectionState.waiting && !snapshot.hasData) {
-          return const Center(child: CircularProgressIndicator());
-        }
-        if (snapshot.hasError) {
-          return _emptyList("Could not load applications. Pull down to try again.");
-        }
-        if (!snapshot.hasData || snapshot.data!.isEmpty) {
-          return _emptyList("No pending applications");
-        }
-
-        return ListView.builder(
-          padding: const EdgeInsets.symmetric(vertical: 10),
-          itemCount: snapshot.data!.length,
-          itemBuilder: (context, index) {
-            final app = snapshot.data![index];
-            return _ApprovalCard(
-              app: app,
-              isProcessed: _processedIds.contains(app.id),
-              isPlaying: _playingId == app.id,
-              currentDuration: _playingId == app.id ? _currentDuration : null,
-              currentPosition: _playingId == app.id ? _currentPosition : null,
-              onPlay: () => _playVoice(app),
-              onGrant: () => _handleDecision(app, true),
-              onReject: () => _handleReject(app),
-            );
-          },
-        );
-      },
-    );
-  }
-
-  Widget _buildHistoryList() {
-    return FutureBuilder<List<Map<String, dynamic>>>(
-      future: _historyFuture,
-      builder: (context, snapshot) {
-        // Keep showing the old list while a refresh is running
-        if (snapshot.connectionState == ConnectionState.waiting && !snapshot.hasData) {
-          return const Center(child: CircularProgressIndicator());
-        }
-        if (snapshot.hasError) {
-          return _emptyList("Could not load your history. Pull down to try again.");
-        }
-        if (!snapshot.hasData || snapshot.data!.isEmpty) {
-          return _emptyList("No decision history found");
-        }
-        return ListView.builder(
-          padding: const EdgeInsets.symmetric(vertical: 10),
-          itemCount: snapshot.data!.length,
-          itemBuilder: (context, index) => _HistoryCard(data: snapshot.data![index]),
-        );
-      },
-    );
-  }
-}
-
-// --- SUB-WIDGETS (Unchanged structure, updated logic) ---
-
-class _SliverAppBarDelegate extends SliverPersistentHeaderDelegate {
-  _SliverAppBarDelegate(this._tabBar);
-  final TabBar _tabBar;
-  @override double get minExtent => _tabBar.preferredSize.height;
-  @override double get maxExtent => _tabBar.preferredSize.height;
-  @override
-  Widget build(BuildContext context, double shrinkOffset, bool overlapsContent) {
-    return Container(color: const Color(0xFFF6F7FB), child: _tabBar);
-  }
-  @override bool shouldRebuild(_SliverAppBarDelegate oldDelegate) => false;
-}
-
-class _ApprovalCard extends StatelessWidget {
-  final LeaveApplication app;
-  final bool isPlaying;
-  final bool isProcessed;
-  final Duration? currentDuration;
-  final Duration? currentPosition;
-  final VoidCallback onPlay;
-  final VoidCallback onGrant;
-  final VoidCallback onReject;
-
-  const _ApprovalCard({
-    required this.app,
-    required this.isPlaying,
-    required this.isProcessed,
-    this.currentDuration,
-    this.currentPosition,
-    required this.onPlay,
-    required this.onGrant,
-    required this.onReject,
-  });
-
-  String _formatDuration(Duration d) {
-    String twoDigits(int n) => n.toString().padLeft(2, "0");
-    return "${twoDigits(d.inMinutes.remainder(60))}:${twoDigits(d.inSeconds.remainder(60))}";
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Card(
-      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      elevation: 0,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(15),
-        side: BorderSide(color: Colors.grey.shade200),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(16.0),
-        child: Column(
-          children: [
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const CircleAvatar(child: Icon(Icons.person)),
-              title: Text(app.name ?? "Unknown Applicant", style: const TextStyle(fontWeight: FontWeight.bold)),
-              subtitle: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text("${app.title ?? ''} • ${app.dept ?? ''}"),
-                  if (isPlaying && currentDuration != null && currentPosition != null)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 4),
-                      child: Text(
-                        "${_formatDuration(currentPosition!)} / ${_formatDuration(currentDuration!)}",
-                        style: const TextStyle(fontSize: 12, color: Colors.indigo, fontWeight: FontWeight.bold),
-                      ),
-                    ),
-                ],
-              ),
-              trailing: IconButton(
-                icon: Icon(isPlaying ? Icons.stop_circle : Icons.play_circle_fill, size: 44, color: Colors.indigo),
-                onPressed: onPlay,
-              ),
-            ),
-            const Divider(),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    '${app.type} Leave\n${app.dates ?? 'Dates not given'}',
-                    style: const TextStyle(fontWeight: FontWeight.w500, height: 1.5),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            isProcessed
-                ? const Text("Processed", style: TextStyle(color: Colors.grey, fontStyle: FontStyle.italic))
-                : Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: onReject,
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.red,
-                      side: const BorderSide(color: Colors.red),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                    ),
-                    child: const Text("Reject"),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: ElevatedButton(
-                    onPressed: onGrant,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.green.shade700,
-                      foregroundColor: Colors.white,
-                      elevation: 0,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                    ),
-                    child: const Text("Grant"),
-                  ),
-                ),
-              ],
-            )
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _HistoryCard extends StatelessWidget {
-  final Map<String, dynamic> data;
-  const _HistoryCard({required this.data});
-
-  @override
-  Widget build(BuildContext context) {
-    final app = LeaveApplication.fromJson(data['leave_applications']);
-    final String decision = data['decision'] ?? 'processed';
-    final DateTime date = DateTime.parse(data['decision_at']).toLocal();
-
-    bool isGranted = decision.toLowerCase() == 'granted' || decision.toLowerCase() == 'approved';
-
-    return Card(
-      margin: const EdgeInsets.symmetric(vertical: 6, horizontal: 16),
-      elevation: 0,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(color: Colors.grey.shade200),
-      ),
-      child: ListTile(
-        leading: Icon(
-          isGranted ? Icons.check_circle_rounded : Icons.cancel_rounded,
-          color: isGranted ? Colors.green : Colors.red,
-          size: 30,
-        ),
-        title: Text(app.name ?? 'Unknown', style: const TextStyle(fontWeight: FontWeight.w600)),
-        subtitle: Text([
-          '${app.type} Leave${app.dates == null ? '' : ' • ${app.dates}'}',
-          'Decided ${date.day}/${date.month} ${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}',
-          if (app.rejectionReason != null) 'Reason: ${app.rejectionReason}',
-        ].join('\n')),
-        trailing: Text(
-          decision.toUpperCase(),
-          style: TextStyle(
-            color: isGranted ? Colors.green.shade700 : Colors.red.shade700,
-            fontWeight: FontWeight.bold,
-            fontSize: 12,
+  Widget _buildDecision(Map<String, dynamic> decision) {
+    final app = LeaveApplication.fromJson(decision['leave_applications']);
+    final decidedAt = DateTime.parse(decision['decision_at']).toLocal();
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(app.name ?? 'Unknown applicant', style: Theme.of(context).textTheme.titleMedium),
+          Text(
+            ['${app.type} leave', ?app.dates].join(', '),
+            style: const TextStyle(color: Brand.muted),
           ),
-        ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(child: LeaveStatus(app)),
+              Text(shortDate(decidedAt), style: const TextStyle(color: Brand.muted)),
+            ],
+          ),
+          if (app.isRejected && app.rejectionReason != null) RejectionReason(app.rejectionReason!),
+        ],
       ),
     );
   }
