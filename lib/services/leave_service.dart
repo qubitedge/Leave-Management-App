@@ -1,3 +1,7 @@
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
 import '../models/leave_application.dart';
 import 'base_service.dart';
 
@@ -5,27 +9,22 @@ class LeaveService extends BaseService {
 
   // Faculty: Fetch my own applications
   Future<List<LeaveApplication>> fetchMyApplications() async {
-    try {
-      final List<dynamic> response = await supabase
-          .from('leave_applications')
-          .select()
-          .eq('faculty_id', userId)
-          .order('created_at', ascending: false);
+    final List<dynamic> response = await supabase
+        .from('leave_applications')
+        .select()
+        .eq('faculty_id', userId)
+        .order('created_at', ascending: false);
 
-      return response.map((json) => LeaveApplication.fromJson(json)).toList();
-    } catch (e) {
-      return []; // Or rethrow based on UI needs
-    }
+    return response.map((json) => LeaveApplication.fromJson(json)).toList();
   }
 
   // Delete personal pending application
   Future<void> deleteApplication(String applicationId) async {
-    await supabase
-        .from('leave_applications')
-        .delete()
-        .eq('id', applicationId) // Match ID
-        .eq('faculty_id', userId) // Must be my own
-        .eq('status', 'pending'); // Only if pending
+    final response = await http.delete(
+      Uri.parse('${BaseService.baseUrl}/user/leaves/$applicationId'),
+      headers: authHeaders,
+    );
+    if (response.statusCode != 200) throw serverError(response.body);
   }
 
   // Authority: Fetch applications to review
@@ -46,27 +45,14 @@ class LeaveService extends BaseService {
     return response.map((json) => LeaveApplication.fromJson(json)).toList();
   }
 
-  // Authority: Update status and log approval
-  Future<void> updateApplicationStatus({
-    required String applicationId,
-    required String status,
-    required int level,
-    required String leaveType,
-    required String decision,
-  }) async {
-    // Note: Use a transaction if your backend/RPC supports it
-    await supabase
-        .from('leave_applications')
-        .update({'status': status})
-        .eq('id', applicationId);
-
-    await supabase.from('leave_approvals').insert({
-      'id': applicationId, // Changed 'id' to 'application_id' (usually better DB practice)
-      'decision_by': userId,
-      'decision': decision,
-      'leave_type': leaveType,
-      'role': level
-    });
+  /// Approve, or reject with a [reason] that the applicant will see.
+  Future<void> decide(String applicationId, {required bool approve, String? reason}) async {
+    final response = await http.post(
+      Uri.parse('${BaseService.baseUrl}/user/leaves/$applicationId/decision'),
+      headers: authHeaders,
+      body: jsonEncode({'approve': approve, 'reason': reason}),
+    );
+    if (response.statusCode != 200) throw serverError(response.body);
   }
 
   // Authority: Fetch history
@@ -76,7 +62,7 @@ class LeaveService extends BaseService {
         .select('''
           id, decision, decision_at,
           leave_applications!inner (
-            leave_type,
+            *,
             faculty:users!inner (name, title, dept)
           )
         ''')

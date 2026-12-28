@@ -31,10 +31,21 @@ class AuthService extends BaseService {
   // }
 
   Future<AuthResponse> signInWithPhoneAndPassword(String phone, String password) async {
-    return await supabase.auth.signInWithPassword(
-      phone: phone,
-      password: password,
-    );
+    final candidates = phoneCandidates(phone);
+    for (final candidate in candidates) {
+      try {
+        return await supabase.auth.signInWithPassword(phone: candidate, password: password);
+      } on AuthException catch (e) {
+        if (candidate == candidates.last || e.code != 'invalid_credentials') rethrow;
+      }
+    }
+    throw StateError('unreachable');
+  }
+
+  /// A bare 10-digit number is Indian. Some accounts were saved without +91, so try that too.
+  static List<String> phoneCandidates(String input) {
+    final digits = input.replaceAll(RegExp(r'\D'), '');
+    return digits.length == 10 ? ['+91$digits', '+$digits'] : ['+$digits'];
   }
 
   // --- Sign Out ---

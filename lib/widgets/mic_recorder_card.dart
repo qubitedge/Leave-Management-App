@@ -6,7 +6,8 @@ import 'package:record/record.dart';
 import 'package:audioplayers/audioplayers.dart';
 
 class MicRecorderCard extends StatefulWidget {
-  final Function(String path, String leaveType) onSubmit;
+  /// Returns true once the request is safely sent. The recording is kept until then.
+  final Future<bool> Function(String path, String leaveType, DateTimeRange dates) onSubmit;
   final bool isUploading;
 
   const MicRecorderCard({
@@ -41,9 +42,14 @@ class _MicRecorderCardState extends State<MicRecorderCard> with SingleTickerProv
       upperBound: 1.05,
     );
 
-    _audioPlayer.onDurationChanged.listen((d) => setState(() => _audioDuration = d));
-    _audioPlayer.onPositionChanged.listen((p) => setState(() => _audioPosition = p));
+    _audioPlayer.onDurationChanged.listen((d) {
+      if (mounted) setState(() => _audioDuration = d);
+    });
+    _audioPlayer.onPositionChanged.listen((p) {
+      if (mounted) setState(() => _audioPosition = p);
+    });
     _audioPlayer.onPlayerComplete.listen((event) {
+      if (!mounted) return;
       setState(() {
         _isPlaying = false;
         _audioPosition = Duration.zero;
@@ -60,11 +66,20 @@ class _MicRecorderCardState extends State<MicRecorderCard> with SingleTickerProv
   }
 
   Future<void> _toggleRecording() async {
-    final micStatus = await Permission.microphone.request();
-    if (!micStatus.isGranted) return;
+    if (!_isRecording && !await _recorder.hasPermission()) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Allow microphone access to record your request.'),
+          action: SnackBarAction(label: 'Settings', onPressed: openAppSettings),
+        ),
+      );
+      return;
+    }
 
     if (_isRecording) {
       final path = await _recorder.stop();
+      if (!mounted) return;
       _animationController.stop();
       _animationController.reset();
       setState(() {
@@ -78,8 +93,12 @@ class _MicRecorderCardState extends State<MicRecorderCard> with SingleTickerProv
         const RecordConfig(encoder: AudioEncoder.aacLc),
         path: filePath,
       );
+      await _audioPlayer.stop();
+      if (!mounted) return;
       setState(() {
         _isRecording = true;
+        _isPlaying = false;
+        _audioPosition = Duration.zero;
         _lastRecordedPath = null;
       });
       _animationController.repeat(reverse: true);
@@ -132,25 +151,39 @@ class _MicRecorderCardState extends State<MicRecorderCard> with SingleTickerProv
       ),
     );
 
-    if (selectedType != null && _lastRecordedPath != null) {
-      widget.onSubmit(_lastRecordedPath!, selectedType);
-      setState(() {
-        _lastRecordedPath = null; // Clear after submitting
-      });
-    }
+    final path = _lastRecordedPath;
+    if (selectedType == null || path == null || !mounted) return;
+
+    final now = DateTime.now();
+    final dates = await showDateRangePicker(
+      context: context,
+      // Sick leave is often filed afterwards
+      firstDate: now.subtract(const Duration(days: 60)),
+      lastDate: now.add(const Duration(days: 365)),
+      helpText: 'When are you on leave? For one day, tap it twice.',
+      saveText: 'Send',
+    );
+    if (dates == null) return;
+
+    await _audioPlayer.stop();
+    final sent = await widget.onSubmit(path, selectedType, dates);
+    if (!mounted) return;
+    setState(() {
+      _isPlaying = false;
+      if (sent) _lastRecordedPath = null;
+    });
   }
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: _toggleRecording,
-      child: AnimatedBuilder(
+    return AnimatedBuilder(
         animation: _animationController,
         builder: (context, child) {
           return Transform.scale(
             scale: _isRecording ? _animationController.value : 1.0,
             child: Container(
-              height: 380,
+              // Grows with the content, so large system fonts don't cut off the buttons
+              constraints: const BoxConstraints(minHeight: 380),
               width: 300,
               padding: const EdgeInsets.all(20),
               decoration: BoxDecoration(
@@ -164,18 +197,29 @@ class _MicRecorderCardState extends State<MicRecorderCard> with SingleTickerProv
                 ],
               ),
               child: Column(
+                mainAxisSize: MainAxisSize.min,
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   const Text('Request Leave', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w500)),
                   const SizedBox(height: 20),
-                  Container(
-                    height: 100,
-                    width: 100,
-                    decoration: const BoxDecoration(shape: BoxShape.circle, color: Colors.indigo),
-                    child: Icon(_isRecording ? Icons.stop_rounded : Icons.mic_rounded, size: 60, color: Colors.white),
+                  IconButton.filled(
+                    tooltip: _isRecording ? 'Stop recording' : 'Start recording',
+                    onPressed: widget.isUploading ? null : _toggleRecording,
+                    iconSize: 60,
+                    style: IconButton.styleFrom(
+                      fixedSize: const Size(100, 100),
+                      backgroundColor: Colors.indigo,
+                      foregroundColor: Colors.white,
+                    ),
+                    icon: Icon(_isRecording ? Icons.stop_rounded : Icons.mic_rounded),
                   ),
                   const SizedBox(height: 16),
-                  Text(_isRecording ? 'Recording...' : 'Tap to Record', style: const TextStyle(fontSize: 16)),
+                  Text(
+                    _isRecording
+                        ? 'Recording... tap to stop'
+                        : _lastRecordedPath != null
+                            ? 'Tap the mic to record again'
+                            : 'Tap to Record', style: const TextStyle(fontSize: 16)),
 
                   if (!_isRecording && _lastRecordedPath != null) ...[
                     Slider(
@@ -217,7 +261,6 @@ class _MicRecorderCardState extends State<MicRecorderCard> with SingleTickerProv
             ),
           );
         },
-      ),
     );
   }
 }

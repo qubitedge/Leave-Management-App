@@ -6,6 +6,9 @@ import 'package:voiceleave/screens/faculty_home.dart';
 import 'package:voiceleave/screens/login_screen.dart';
 import 'package:voiceleave/screens/signup_screen.dart';
 
+/// Lets notifications show a message from outside any screen
+final messengerKey = GlobalKey<ScaffoldMessengerState>();
+
 class VoiceLeave extends StatelessWidget {
   const VoiceLeave({super.key});
 
@@ -13,6 +16,7 @@ class VoiceLeave extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'VoiceLeave',
+      scaffoldMessengerKey: messengerKey,
       debugShowCheckedModeBanner: false,
       theme: ThemeData(useMaterial3: true),
       initialRoute: '/',
@@ -36,8 +40,9 @@ class AuthGate extends StatelessWidget {
     return StreamBuilder<AuthState>(
       stream: Supabase.instance.client.auth.onAuthStateChange,
       builder: (context, snapshot) {
-        // Get the current session from the stream snapshot
-        final session = snapshot.data?.session;
+        // The stream only tells us when to rebuild. Reading the session directly
+        // avoids flashing the login screen while the app starts.
+        final session = Supabase.instance.client.auth.currentSession;
 
         // 1. If no session, the user is signed out, show Login
         if (session == null) {
@@ -55,8 +60,28 @@ class AuthGate extends StatelessWidget {
           case 'admin':
             return const AdminScreen();
           default:
-          // If user is authenticated but role is missing or invalid
-            return const LoginScreen();
+          // Signed in, but the account has no valid role. Say so instead of
+          // showing the login screen again as if nothing happened.
+            return Scaffold(
+              body: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Padding(
+                      padding: EdgeInsets.all(24),
+                      child: Text(
+                        'Your account is not set up yet.\nPlease contact the IT Cell.',
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => Supabase.instance.client.auth.signOut(),
+                      child: const Text('Sign out'),
+                    ),
+                  ],
+                ),
+              ),
+            );
         }
       },
     );

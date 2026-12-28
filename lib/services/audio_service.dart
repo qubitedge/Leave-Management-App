@@ -1,13 +1,17 @@
 import 'dart:convert';
+import 'package:flutter/material.dart' show DateTimeRange;
 import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 import 'base_service.dart';
 
 class AudioService extends BaseService {
-  Future<void> uploadAudio(String audioPath, {required String leaveType}) async {
-    final request = http.MultipartRequest('POST', Uri.parse('${BaseService.baseUrl}/user/apply-leave'));
+  Future<void> uploadAudio(String audioPath, {required String leaveType, required DateTimeRange dates}) async {
+    final request = http.MultipartRequest('POST', Uri.parse('${BaseService.baseUrl}/user/leaves'));
 
+    String day(DateTime d) => d.toIso8601String().substring(0, 10);
     request.fields['leave_type'] = leaveType;
+    request.fields['from_date'] = day(dates.start);
+    request.fields['to_date'] = day(dates.end);
     request.headers.addAll({'Authorization': 'Bearer ${supabase.auth.currentSession?.accessToken}'});
 
     request.files.add(
@@ -21,36 +25,8 @@ class AudioService extends BaseService {
     final response = await request.send();
     final responseBody = await response.stream.bytesToString();
 
-    if (response.statusCode != 200) throw Exception('Upload failed: $responseBody');
-
-    final jsonResponse = jsonDecode(responseBody);
-    final String blobName = jsonResponse['fileName'];
-
-    // Determine Applicant's starting level based on their Title
-    final userMetadata = supabase.auth.currentUser?.userMetadata ?? {};
-    final String applicantTitle = userMetadata['title'] ?? 'Faculty';
-    
-    final String title = (userMetadata['title'] ?? 'Faculty').toString().trim().toLowerCase();
-    
-    int startingLevel;
-    if (title == 'hod') {
-      startingLevel = 3; // Route to Principal
-    } else if (title == 'principal') {
-      startingLevel = 4; // Route to Registrar
-    } else if (title == 'registrar') {
-      startingLevel = 100; // Route to Admin
-    } else {
-      startingLevel = 2; // Default Route to HOD
-    }
-
-    // Insert the leave application directly into Supabase
-    await supabase.from('leave_applications').insert({
-      'faculty_id': userId,
-      'leave_type': leaveType,
-      'current_level': startingLevel,
-      'voice_blob_name': blobName,
-      'status': 'pending',
-    });
+    // The server saves the request and tells the reviewer
+    if (response.statusCode != 201) throw serverError(responseBody);
   }
 
   Future<String> getFreshSasUrl(String blobName) async {
@@ -61,6 +37,6 @@ class AudioService extends BaseService {
     );
 
     if (response.statusCode == 200) return jsonDecode(response.body)['sasUrl'];
-    throw Exception('Failed to get audio URL');
+    throw serverError(response.body);
   }
 }

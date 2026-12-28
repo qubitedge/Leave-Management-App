@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 abstract class BaseService {
@@ -11,6 +13,15 @@ abstract class BaseService {
 
   static String get baseUrl => useProduction ? productionUrl : localUrl;
   String get userId => supabase.auth.currentUser?.id ?? '';
+
+  /// The server answers every failure as {"error": "..."}.
+  String serverError(String body) {
+    try {
+      return jsonDecode(body)['error'] as String;
+    } catch (_) {
+      return 'The server did not respond. Please try again.';
+    }
+  }
 
   Map<String, String> get authHeaders {
     final token = supabase.auth.currentSession?.accessToken;

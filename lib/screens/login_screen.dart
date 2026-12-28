@@ -25,19 +25,13 @@ class _LoginScreenState extends State<LoginScreen> {
     setState(() => _isLoading = true);
 
     try {
-      // 1. Format phone number (Ensuring + prefix)
-      final phone = _phoneController.text.trim();
-      final formattedPhone = phone.startsWith('+') ? phone : '+$phone';
-
-      // 2. Attempt Sign In
       await _authService.signInWithPhoneAndPassword(
-        formattedPhone,
+        _phoneController.text,
         _passwordController.text.trim(),
       );
 
       if (!mounted) return;
 
-      // 3. Navigate to Home
       Navigator.pushReplacementNamed(context, '/');
 
     } on AuthException catch (e) {
@@ -50,6 +44,7 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   void _showError(String message) {
+    if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(message),

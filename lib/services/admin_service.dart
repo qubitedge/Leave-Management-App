@@ -47,7 +47,7 @@ class AdminService extends BaseService {
     );
 
     if (response.statusCode != 201) {
-      throw Exception(response.body);
+      throw serverError(response.body);
     }
   }
 
@@ -59,7 +59,7 @@ class AdminService extends BaseService {
     if (response.statusCode == 200) {
       return List<Map<String, dynamic>>.from(jsonDecode(response.body));
     }
-    throw Exception('Failed to fetch users');
+    throw serverError(response.body);
   }
 
   Future<void> updateUser(String uid, Map<String, dynamic> data) async {
@@ -69,7 +69,7 @@ class AdminService extends BaseService {
       body: jsonEncode(data),
     );
     if (response.statusCode != 200) {
-      throw Exception('Update failed: ${response.body}');
+      throw serverError(response.body);
     }
   }
 
@@ -79,7 +79,7 @@ class AdminService extends BaseService {
       headers: authHeaders,
     );
     if (response.statusCode != 200) {
-      throw Exception('Delete failed');
+      throw serverError(response.body);
     }
   }
 
@@ -89,14 +89,6 @@ class AdminService extends BaseService {
         .from('leave_applications')
         .select('*, faculty:users!inner(name, title, dept)')
         .order('created_at', ascending: false);
-    return List<Map<String, dynamic>>.from(response);
-  }
-
-  Future<List<Map<String, dynamic>>> fetchAllApprovals() async {
-    final response = await supabase
-        .from('leave_approvals')
-        .select('*, leave_applications!inner(leave_type, faculty:users!inner(name, title))')
-        .order('decision_at', ascending: false);
     return List<Map<String, dynamic>>.from(response);
   }
 }

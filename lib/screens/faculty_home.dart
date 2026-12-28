@@ -6,7 +6,6 @@ import 'package:voiceleave/screens/login_screen.dart';
 
 // Service Imports (Updated to new services)
 import '../services/audio_service.dart';
-import '../services/leave_service.dart';
 
 // Widget Imports
 import '../widgets/mic_recorder_card.dart';
@@ -23,7 +22,6 @@ class FacultyHome extends StatefulWidget {
 class _FacultyHomeState extends State<FacultyHome> {
   // Initialize new services
   final AudioService _audioService = AudioService();
-  final LeaveService _leaveService = LeaveService();
 
   // Used to trigger a refresh in the History List after an upload
   final GlobalKey<LeaveHistoryListState> _historyKey = GlobalKey();
@@ -38,11 +36,11 @@ class _FacultyHomeState extends State<FacultyHome> {
   bool _uploading = false;
 
   // Business Logic: Handle Voice Submission
-  Future<void> _handleVoiceSubmit(String path, String leaveType) async {
+  Future<bool> _handleVoiceSubmit(String path, String leaveType, DateTimeRange dates) async {
     setState(() => _uploading = true);
     try {
       // Use the new AudioService
-      await _audioService.uploadAudio(path, leaveType: leaveType);
+      await _audioService.uploadAudio(path, leaveType: leaveType, dates: dates);
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -52,12 +50,14 @@ class _FacultyHomeState extends State<FacultyHome> {
         // Refresh the history list so the new application appears
         _historyKey.currentState?.refresh();
       }
+      return true;
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Upload failed: $e')),
+          SnackBar(content: Text('Not sent: $e\nYour recording is still here.')),
         );
       }
+      return false;
     } finally {
       if (mounted) setState(() => _uploading = false);
     }
@@ -118,7 +118,7 @@ class _FacultyHomeState extends State<FacultyHome> {
               Center(
                 child: MicRecorderCard(
                   isUploading: _uploading,
-                  onSubmit: (path, type) => _handleVoiceSubmit(path, type),
+                  onSubmit: _handleVoiceSubmit,
                 ),
               ),
 

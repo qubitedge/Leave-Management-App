@@ -28,9 +28,8 @@ class _AdminScreenState extends State<AdminScreen> {
   String _selectedTitle = 'Faculty';
   bool _isLoading = false;
 
-  late Future<List<Map<String, dynamic>>> _usersFuture;
+  late Future<List<List<Map<String, dynamic>>>> _usersAndApplications;
   late Future<List<Map<String, dynamic>>> _applicationsFuture;
-  late Future<List<Map<String, dynamic>>> _approvalsFuture;
 
   final List<String> _departments = ['CSE', 'ECE', 'IT', 'MECH', 'CIVIL', 'EEE', 'Administration'];
   final List<String> _titles = ['Faculty', 'HOD', 'Principal', 'Registrar', 'Admin'];
@@ -41,11 +40,20 @@ class _AdminScreenState extends State<AdminScreen> {
     _refreshAll();
   }
 
+  @override
+  void dispose() {
+    _nameController.dispose();
+    _emailController.dispose();
+    _passwordController.dispose();
+    _phoneController.dispose();
+    super.dispose();
+  }
+
   void _refreshAll() {
     setState(() {
-      _usersFuture = _adminService.fetchUsers();
       _applicationsFuture = _adminService.fetchAllApplications();
-      _approvalsFuture = _adminService.fetchAllApprovals();
+      // ignore(): tabs that aren't open yet show the error once they are
+      _usersAndApplications = Future.wait([_adminService.fetchUsers(), _applicationsFuture])..ignore();
     });
   }
 
@@ -94,7 +102,7 @@ class _AdminScreenState extends State<AdminScreen> {
         await _adminService.deleteUser(user['uid']);
         _refreshAll();
       } catch (e) {
-        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed: $e')));
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Not deleted: $e')));
       }
     }
   }
@@ -108,6 +116,12 @@ class _AdminScreenState extends State<AdminScreen> {
       length: 3,
       child: Scaffold(
         backgroundColor: const Color(0xFFF6F7FB),
+        // Registrars' own requests are assigned to the admin
+        floatingActionButton: FloatingActionButton.extended(
+          onPressed: () => Navigator.pushNamed(context, '/authority'),
+          icon: const Icon(Icons.pending_actions_rounded),
+          label: const Text('Review requests'),
+        ),
         body: Column(
           children: [
             HeaderCard(
@@ -116,7 +130,7 @@ class _AdminScreenState extends State<AdminScreen> {
               department: 'IT Cell',
               onLogout: () async {
                 await _authService.signOut();
-                if (mounted) Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const LoginScreen()));
+                if (context.mounted) Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const LoginScreen()));
               },
             ),
             const TabBar(
@@ -157,6 +171,7 @@ class _AdminScreenState extends State<AdminScreen> {
           FutureBuilder<List<Map<String, dynamic>>>(
             future: _applicationsFuture,
             builder: (context, snapshot) {
+              if (snapshot.hasError) return _loadError();
               if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
               final apps = snapshot.data!;
               return ListView.builder(
@@ -170,7 +185,7 @@ class _AdminScreenState extends State<AdminScreen> {
                   child: ListTile(
                     title: Text(faculty?['name'] ?? 'Unknown', style: const TextStyle(fontWeight: FontWeight.bold)),
                     subtitle: Text("${app['leave_type']} • At: ${_getLevelName(app['current_level'])}"),
-                    trailing: _getStatusBadge(app['status']),
+                    trailing: _getStatusBadge(app['status'] ?? 'pending'),
                   ),
                 );
               },
@@ -182,9 +197,19 @@ class _AdminScreenState extends State<AdminScreen> {
     );
   }
 
+  Widget _loadError() => Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('Could not load the data.'),
+            TextButton(onPressed: _refreshAll, child: const Text('Try again')),
+          ],
+        ),
+      );
+
   Widget _buildStatCard() {
     return FutureBuilder(
-      future: Future.wait([_usersFuture, _applicationsFuture]),
+      future: _usersAndApplications,
       builder: (context, AsyncSnapshot<List<dynamic>> snapshot) {
         if (!snapshot.hasData) return const SizedBox();
         final usersCount = snapshot.data![0].length;
@@ -218,18 +243,20 @@ class _AdminScreenState extends State<AdminScreen> {
 
   Widget _buildUserManagementTab() {
     return FutureBuilder(
-      future: Future.wait([_usersFuture, _applicationsFuture]),
+      future: _usersAndApplications,
       builder: (context, AsyncSnapshot<List<dynamic>> snapshot) {
+        if (snapshot.hasError) return _loadError();
         if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
-        if (snapshot.hasError) return Center(child: Text("Error: ${snapshot.error}"));
 
         final List<Map<String, dynamic>> users = List<Map<String, dynamic>>.from(snapshot.data![0]);
         final List<Map<String, dynamic>> allApps = List<Map<String, dynamic>>.from(snapshot.data![1]);
 
         return ListView.builder(
+          padding: const EdgeInsets.only(bottom: 88), // clear of the button
           itemCount: users.length,
           itemBuilder: (context, i) {
             final u = users[i];
+            final String name = u['name'] ?? '';
             final userApps = allApps.where((a) => a['faculty_id'] == u['uid']).toList();
 
             return Card(
@@ -237,9 +264,9 @@ class _AdminScreenState extends State<AdminScreen> {
               child: ListTile(
                 leading: CircleAvatar(
                   backgroundColor: Colors.indigo.shade50,
-                  child: Text(u['name'][0], style: const TextStyle(color: Colors.indigo, fontWeight: FontWeight.bold)),
+                  child: Text(name.isEmpty ? '?' : name[0], style: const TextStyle(color: Colors.indigo, fontWeight: FontWeight.bold)),
                 ),
-                title: Text(u['name'], style: const TextStyle(fontWeight: FontWeight.bold)),
+                title: Text(name.isEmpty ? 'Unnamed' : name, style: const TextStyle(fontWeight: FontWeight.bold)),
                 subtitle: Text("${u['title']} • ${u['dept']}\nSent: ${userApps.length} request(s)"),
                 isThreeLine: true,
                 trailing: Row(
@@ -260,8 +287,9 @@ class _AdminScreenState extends State<AdminScreen> {
   void _showEditDialog(Map<String, dynamic> user) {
     final nameCtrl = TextEditingController(text: user['name']);
     final phoneCtrl = TextEditingController(text: user['phone']);
-    String dept = user['dept'];
-    String title = user['title'];
+    String? dept = user['dept'];
+    String? title = user['title'];
+    bool saving = false;
 
     showDialog(
       context: context,
@@ -277,14 +305,15 @@ class _AdminScreenState extends State<AdminScreen> {
                 const SizedBox(height: 12),
                 DropdownButtonFormField<String>(
                   value: dept,
-                  items: _departments.map((d) => DropdownMenuItem(value: d, child: Text(d))).toList(),
-                  onChanged: (v) => setDialogState(() => dept = v!),
+                  // The current value must be in the list or Flutter crashes
+                  items: {..._departments, ?dept}.map((d) => DropdownMenuItem(value: d, child: Text(d))).toList(),
+                  onChanged: (v) => setDialogState(() => dept = v),
                   decoration: const InputDecoration(labelText: "Department"),
                 ),
                 DropdownButtonFormField<String>(
                   value: title,
-                  items: _titles.map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
-                  onChanged: (v) => setDialogState(() => title = v!),
+                  items: {..._titles, ?title}.map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
+                  onChanged: (v) => setDialogState(() => title = v),
                   decoration: const InputDecoration(labelText: "Designation"),
                 ),
               ],
@@ -293,15 +322,22 @@ class _AdminScreenState extends State<AdminScreen> {
           actions: [
             TextButton(onPressed: () => Navigator.pop(context), child: const Text("Cancel")),
             ElevatedButton(
-              onPressed: () async {
-                await _adminService.updateUser(user['uid'], {
-                  'name': nameCtrl.text,
-                  'phone': phoneCtrl.text,
-                  'dept': dept,
-                  'title': title,
-                });
-                Navigator.pop(context);
-                _refreshAll();
+              onPressed: saving ? null : () async {
+                setDialogState(() => saving = true);
+                try {
+                  await _adminService.updateUser(user['uid'], {
+                    'name': nameCtrl.text.trim(),
+                    'phone': phoneCtrl.text.trim(),
+                    'dept': dept,
+                    'title': title,
+                  });
+                  if (context.mounted) Navigator.pop(context);
+                  if (mounted) _refreshAll();
+                } catch (e) {
+                  if (!context.mounted) return;
+                  setDialogState(() => saving = false);
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Not saved: $e')));
+                }
               },
               child: const Text("Save Changes"),
             ),

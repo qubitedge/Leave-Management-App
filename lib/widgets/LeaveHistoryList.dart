@@ -39,6 +39,9 @@ class LeaveHistoryListState extends State<LeaveHistoryList> {
     _listAudioPlayer.onPositionChanged.listen((p) {
       if (mounted) setState(() => _currentPosition = p);
     });
+    _listAudioPlayer.onPlayerComplete.listen((_) {
+      if (mounted) setState(() => _currentlyPlayingId = null);
+    });
 
     _channel = Supabase.instance.client
         .channel('faculty_leave_applications')
@@ -79,16 +82,13 @@ class LeaveHistoryListState extends State<LeaveHistoryList> {
 
       await _listAudioPlayer.play(UrlSource(url));
 
-      _listAudioPlayer.onPlayerComplete.first.then((_) {
-        if (mounted) setState(() => _currentlyPlayingId = null);
-      });
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text("Error playing audio")),
+          SnackBar(content: Text("Could not play the recording: $e")),
         );
+        setState(() => _currentlyPlayingId = null);
       }
-      setState(() => _currentlyPlayingId = null);
     } finally {
       if (mounted) setState(() => _isLoadingAudio = false);
     }
@@ -140,14 +140,22 @@ class LeaveHistoryListState extends State<LeaveHistoryList> {
     return FutureBuilder<List<LeaveApplication>>(
       future: _applicationsFuture,
       builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
+        if (snapshot.connectionState == ConnectionState.waiting && !snapshot.hasData) {
           return const Padding(
             padding: EdgeInsets.all(40.0),
             child: Center(child: CircularProgressIndicator()),
           );
         }
         if (snapshot.hasError) {
-          return Center(child: Text("Error: ${snapshot.error}"));
+          return Padding(
+            padding: const EdgeInsets.all(40.0),
+            child: Column(
+              children: [
+                const Text("Could not load your applications."),
+                TextButton(onPressed: refresh, child: const Text("Try again")),
+              ],
+            ),
+          );
         }
         if (!snapshot.hasData || snapshot.data!.isEmpty) {
           return const Padding(
@@ -180,6 +188,7 @@ class LeaveHistoryListState extends State<LeaveHistoryList> {
                 subtitle: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    if (app.dates != null) Text(app.dates!),
                     Text("Current Level: ${app.levelTitle}"),
                     Text(
                       "${app.createdAt.day}/${app.createdAt.month}/${app.createdAt.year} • ${app.status.toUpperCase()}",
@@ -189,6 +198,8 @@ class LeaveHistoryListState extends State<LeaveHistoryList> {
                         fontWeight: FontWeight.w600,
                       ),
                     ),
+                    if (app.rejectionReason != null)
+                      Text("Reason: ${app.rejectionReason}", style: TextStyle(color: Colors.red.shade700)),
                     if (isPlaying && _currentDuration != null && _currentPosition != null)
                       Padding(
                         padding: const EdgeInsets.only(top: 4),

@@ -41,7 +41,7 @@ class _AuthorityHomeState extends State<AuthorityHome> {
     'Principal': 3,
     'Registrar': 4,
     'Admin': 100
-  }[metadata['title']] ?? 1;
+  }[metadata['title']] ?? (metadata['role'] == 'admin' ? 100 : 1);
 
 
   final AudioPlayer _audioPlayer = AudioPlayer();
@@ -66,6 +66,9 @@ class _AuthorityHomeState extends State<AuthorityHome> {
     _audioPlayer.onPositionChanged.listen((p) {
       if (mounted) setState(() => _currentPosition = p);
     });
+    _audioPlayer.onPlayerComplete.listen((_) {
+      if (mounted) setState(() => _playingId = null);
+    });
 
     _channel = Supabase.instance.client
         .channel('authority_leave_applications')
@@ -89,55 +92,83 @@ class _AuthorityHomeState extends State<AuthorityHome> {
   void _refreshData() {
     setState(() {
       _pendingFuture = _leaveService.fetchApplicationsForAuthority(authLevel);
-      _historyFuture = _leaveService.fetchAuthorityHistory();
+      // ignore(): a tab that isn't open yet has nobody listening for the error.
+      // The tab still shows it once opened.
+      _pendingFuture.ignore();
+      _historyFuture = _leaveService.fetchAuthorityHistory()..ignore();
     });
   }
 
-  Future<void> _handleVoiceSubmit(String path, String leaveType) async {
+  Future<bool> _handleVoiceSubmit(String path, String leaveType, DateTimeRange dates) async {
     setState(() => _uploading = true);
     try {
-      await _audioService.uploadAudio(path, leaveType: leaveType);
+      await _audioService.uploadAudio(path, leaveType: leaveType, dates: dates);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('$leaveType Leave Request Sent!')),
         );
         _historyKey.currentState?.refresh();
       }
+      return true;
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Upload failed: $e')),
+          SnackBar(content: Text('Not sent: $e\nYour recording is still here.')),
         );
       }
+      return false;
     } finally {
       if (mounted) setState(() => _uploading = false);
     }
   }
 
-  Future<void> _handleDecision(LeaveApplication app, bool isGranted) async {
+  Future<void> _handleReject(LeaveApplication app) async {
+    var reason = '';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: Text("Reject ${app.name ?? 'this'}'s request?"),
+          content: TextField(
+            autofocus: true,
+            maxLength: 500,
+            minLines: 2,
+            maxLines: 5,
+            textCapitalization: TextCapitalization.sentences,
+            decoration: const InputDecoration(labelText: 'Reason', helperText: 'The applicant will see this'),
+            onChanged: (text) => setDialogState(() => reason = text.trim()),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+            TextButton(
+              onPressed: reason.isEmpty ? null : () => Navigator.pop(context, true),
+              child: const Text('Reject request'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed == true) await _handleDecision(app, false, reason);
+  }
+
+  Future<void> _handleDecision(LeaveApplication app, bool isGranted, [String? reason]) async {
     setState(() => _processedIds.add(app.id));
 
     try {
-      await _leaveService.updateApplicationStatus(
-          applicationId: app.id,
-          status: isGranted ? 'approved' : 'rejected',
-          level: app.level,
-          leaveType: app.type,
-          decision: isGranted ? 'granted' : 'rejected'
-      );
+      await _leaveService.decide(app.id, approve: isGranted, reason: reason);
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(isGranted ? "Application Granted" : "Application Rejected")),
         );
       }
-      _refreshData();
     } catch (e) {
-      setState(() => _processedIds.remove(app.id));
+      _processedIds.remove(app.id);
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Action failed")));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text("Action failed: $e")));
       }
     }
+    if (mounted) _refreshData();
   }
 
   Future<void> _playVoice(LeaveApplication app) async {
@@ -159,11 +190,10 @@ class _AuthorityHomeState extends State<AuthorityHome> {
     try {
       final url = await _audioService.getFreshSasUrl(app.blobName);
       await _audioPlayer.play(UrlSource(url));
-      _audioPlayer.onPlayerComplete.first.then((_) {
-        if (mounted) setState(() => _playingId = null);
-      });
     } catch (e) {
+      if (!mounted) return;
       setState(() => _playingId = null);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not play the recording: $e')));
     }
   }
 
@@ -217,7 +247,7 @@ class _AuthorityHomeState extends State<AuthorityHome> {
                     Center(
                       child: MicRecorderCard(
                         isUploading: _uploading,
-                        onSubmit: (path, type) => _handleVoiceSubmit(path, type),
+                        onSubmit: _handleVoiceSubmit,
                       ),
                     ),
                     const SizedBox(height: 20),
@@ -272,15 +302,25 @@ class _AuthorityHomeState extends State<AuthorityHome> {
     );
   }
 
+  // A list, not a Center: pull-to-refresh only works on something that scrolls
+  Widget _emptyList(String text) => ListView(
+        padding: const EdgeInsets.all(40),
+        children: [Text(text, textAlign: TextAlign.center)],
+      );
+
   Widget _buildPendingList() {
     return FutureBuilder<List<LeaveApplication>>(
       future: _pendingFuture,
       builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
+        // Keep showing the old list while a refresh is running
+        if (snapshot.connectionState == ConnectionState.waiting && !snapshot.hasData) {
           return const Center(child: CircularProgressIndicator());
         }
+        if (snapshot.hasError) {
+          return _emptyList("Could not load applications. Pull down to try again.");
+        }
         if (!snapshot.hasData || snapshot.data!.isEmpty) {
-          return const Center(child: Text("No pending applications"));
+          return _emptyList("No pending applications");
         }
 
         return ListView.builder(
@@ -296,7 +336,7 @@ class _AuthorityHomeState extends State<AuthorityHome> {
               currentPosition: _playingId == app.id ? _currentPosition : null,
               onPlay: () => _playVoice(app),
               onGrant: () => _handleDecision(app, true),
-              onReject: () => _handleDecision(app, false),
+              onReject: () => _handleReject(app),
             );
           },
         );
@@ -308,11 +348,15 @@ class _AuthorityHomeState extends State<AuthorityHome> {
     return FutureBuilder<List<Map<String, dynamic>>>(
       future: _historyFuture,
       builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
+        // Keep showing the old list while a refresh is running
+        if (snapshot.connectionState == ConnectionState.waiting && !snapshot.hasData) {
           return const Center(child: CircularProgressIndicator());
         }
+        if (snapshot.hasError) {
+          return _emptyList("Could not load your history. Pull down to try again.");
+        }
         if (!snapshot.hasData || snapshot.data!.isEmpty) {
-          return const Center(child: Text("No decision history found"));
+          return _emptyList("No decision history found");
         }
         return ListView.builder(
           padding: const EdgeInsets.symmetric(vertical: 10),
@@ -404,7 +448,12 @@ class _ApprovalCard extends StatelessWidget {
             const SizedBox(height: 8),
             Row(
               children: [
-                Text("Type: ${app.type}", style: const TextStyle(fontWeight: FontWeight.w500)),
+                Expanded(
+                  child: Text(
+                    '${app.type} Leave\n${app.dates ?? 'Dates not given'}',
+                    style: const TextStyle(fontWeight: FontWeight.w500, height: 1.5),
+                  ),
+                ),
               ],
             ),
             const SizedBox(height: 16),
@@ -449,29 +498,9 @@ class _HistoryCard extends StatelessWidget {
   final Map<String, dynamic> data;
   const _HistoryCard({required this.data});
 
-  String _extractAppName(dynamic appData) {
-    if (appData == null) return 'Unknown';
-    dynamic innerApp = appData is List ? (appData.isNotEmpty ? appData.first : null) : appData;
-    if (innerApp == null || innerApp is! Map) return 'Unknown';
-    
-    dynamic facultyData = innerApp['faculty'];
-    dynamic usr = facultyData is List ? (facultyData.isNotEmpty ? facultyData.first : null) : facultyData;
-    if (usr != null && usr is Map && usr.containsKey('name')) return usr['name'];
-    return 'Unknown';
-  }
-
-  String _extractType(dynamic appData) {
-    if (appData == null) return 'Leave';
-    dynamic innerApp = appData is List ? (appData.isNotEmpty ? appData.first : null) : appData;
-    if (innerApp == null || innerApp is! Map) return 'Leave';
-    return innerApp['type'] ?? 'Leave';
-  }
-
   @override
   Widget build(BuildContext context) {
-    final application = data['leave_applications'];
-    final String facultyName = _extractAppName(application);
-    final String leaveType = _extractType(application);
+    final app = LeaveApplication.fromJson(data['leave_applications']);
     final String decision = data['decision'] ?? 'processed';
     final DateTime date = DateTime.parse(data['decision_at']).toLocal();
 
@@ -490,8 +519,12 @@ class _HistoryCard extends StatelessWidget {
           color: isGranted ? Colors.green : Colors.red,
           size: 30,
         ),
-        title: Text(facultyName, style: const TextStyle(fontWeight: FontWeight.w600)),
-        subtitle: Text("$leaveType Leave • ${date.day}/${date.month} ${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}"),
+        title: Text(app.name ?? 'Unknown', style: const TextStyle(fontWeight: FontWeight.w600)),
+        subtitle: Text([
+          '${app.type} Leave${app.dates == null ? '' : ' • ${app.dates}'}',
+          'Decided ${date.day}/${date.month} ${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}',
+          if (app.rejectionReason != null) 'Reason: ${app.rejectionReason}',
+        ].join('\n')),
         trailing: Text(
           decision.toUpperCase(),
           style: TextStyle(
