@@ -1,3 +1,5 @@
+import 'leave_letter.dart';
+
 class LeaveApplication {
   final String id;
   final String type;
@@ -12,6 +14,9 @@ class LeaveApplication {
   final DateTime? toDate;
   final String? rejectionReason;
 
+  /// Null when only the voice was sent
+  final LeaveLetter? letter;
+
   LeaveApplication({
     required this.id,
     required this.type,
@@ -25,6 +30,7 @@ class LeaveApplication {
     this.fromDate,
     this.toDate,
     this.rejectionReason,
+    this.letter,
   });
 
   factory LeaveApplication.fromJson(Map<String, dynamic> json) {
@@ -51,6 +57,7 @@ class LeaveApplication {
       fromDate: DateTime.tryParse(json['from_date'] ?? ''),
       toDate: DateTime.tryParse(json['to_date'] ?? ''),
       rejectionReason: json['rejection_reason'],
+      letter: json['letter'] == null ? null : LeaveLetter.fromJson(json['letter']),
     );
   }
 

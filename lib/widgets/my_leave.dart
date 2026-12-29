@@ -20,9 +20,9 @@ class _MyLeaveState extends State<MyLeave> {
   final _history = GlobalKey<LeaveHistoryListState>();
   final _sendTo = reviewerFor(Supabase.instance.client.auth.currentUser?.userMetadata?['title']);
 
-  Future<bool> _submit(String path, String leaveType, DateTimeRange dates) async {
+  Future<bool> _submit(String path, String leaveType, DateTimeRange dates, String? speech) async {
     try {
-      await _audioService.uploadAudio(path, leaveType: leaveType, dates: dates);
+      await _audioService.uploadAudio(path, leaveType: leaveType, dates: dates, speech: speech);
       if (mounted) showMessage(context, 'Request sent to $_sendTo.');
       _history.currentState?.refresh();
       return true;
@@ -38,7 +38,11 @@ class _MyLeaveState extends State<MyLeave> {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 32),
           children: [
-            MicRecorderCard(sendTo: _sendTo, onSubmit: _submit),
+            MicRecorderCard(
+              sendTo: _sendTo,
+              onPreview: (path, type, dates) => _audioService.preview(path, leaveType: type, dates: dates),
+              onSubmit: _submit,
+            ),
             Padding(
               padding: const EdgeInsets.fromLTRB(0, 28, 0, 12),
               child: Text('Your requests', style: Theme.of(context).textTheme.titleLarge),

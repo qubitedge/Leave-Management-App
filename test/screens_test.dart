@@ -33,6 +33,11 @@ void main() {
     'id': 1, 'faculty_id': 'f', 'leave_type': 'Medical', 'status': 'pending',
     'current_level': 2, 'voice_blob_name': 'a.m4a', 'created_at': '2026-01-01T10:00:00Z', 'faculty': faculty,
     'from_date': '2027-01-04', 'to_date': '2027-01-06',
+    'letter': {
+      'place': 'Vizianagaram', 'date': '1 January 2026', 'to': ['The Head of the Department, CSE', 'JNTU-GV, Vizianagaram'],
+      'subject': 'Request for medical leave', 'paragraphs': ['I request medical leave.', 'My mother is not well.'],
+      'name': 'Farid', 'designation': 'Faculty, CSE',
+    },
   };
 
   Future<http.Response> respond(http.Request request) async {
@@ -67,7 +72,7 @@ void main() {
     if (path.endsWith('/leave_approvals')) {
       return json([
         {'id': 1, 'decision': 'rejected', 'decision_at': '2026-01-01T10:00:00Z',
-          'leave_applications': {...pending, 'status': 'rejected', 'leave_type': 'Vacation', 'rejection_reason': 'Exam week'}},
+          'leave_applications': {...pending, 'letter': null, 'status': 'rejected', 'leave_type': 'Vacation', 'rejection_reason': 'Exam week'}},
       ]);
     }
     return json({'message': 'unhandled $path'}, 404);
@@ -161,6 +166,21 @@ void main() {
     await settle(tester);
     expect(find.textContaining('Vacation leave'), findsOneWidget);
     expect(find.textContaining('Exam week'), findsOneWidget);
+    await close(tester);
+  });
+
+  testWidgets('the head reads the letter instead of listening; voice-only requests have no eye', (tester) async {
+    await signIn(tester, hod);
+    await tester.tap(find.byTooltip('Read letter').hitTestable());
+    await settle(tester);
+    expect(find.text('My mother is not well.'), findsOneWidget);
+    expect(find.text('Send to HOD'), findsNothing);
+    await tester.tap(find.byTooltip('Close'));
+    await settle(tester);
+
+    await tester.tap(find.text('Decided'));
+    await settle(tester);
+    expect(find.byTooltip('Read letter').hitTestable(), findsNothing);
     await close(tester);
   });
 

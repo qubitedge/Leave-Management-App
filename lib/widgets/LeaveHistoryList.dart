@@ -7,6 +7,7 @@ import '../services/audio_service.dart';
 import '../services/leave_service.dart';
 import '../theme.dart';
 import 'leave_status.dart';
+import 'letter_view.dart';
 import 'voice_player.dart';
 
 class LeaveHistoryList extends StatefulWidget {
@@ -125,6 +126,7 @@ class LeaveHistoryListState extends State<LeaveHistoryList> {
                 icon: const Icon(Icons.delete_outline_rounded, color: Brand.muted),
                 onPressed: () => _delete(app),
               ),
+            if (app.letter != null) LetterButton(app.letter!),
             const SizedBox(width: 4),
             VoicePlayer(
               compact: true,

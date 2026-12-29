@@ -8,18 +8,27 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:record/record.dart';
 
 import '../models/leave_application.dart';
+import '../models/leave_letter.dart';
 import '../theme.dart';
+import 'letter_view.dart';
 import 'voice_player.dart';
 
-/// Record, then choose the type and dates, then send. One step after another, in one place.
+/// Record, choose the type and dates, read the letter, then send. One step after another, in one place.
 class MicRecorderCard extends StatefulWidget {
+  /// The speech service refuses more than 30 seconds, so recordings stop just before
+  static const limit = Duration(seconds: 29);
+
+  /// Turns the recording into a letter, without sending anything
+  final Future<LetterPreview> Function(String path, String leaveType, DateTimeRange dates) onPreview;
+
   /// Returns true once the request is safely sent. The recording is kept until then.
-  final Future<bool> Function(String path, String leaveType, DateTimeRange dates) onSubmit;
+  /// Without [speech] only the voice is sent.
+  final Future<bool> Function(String path, String leaveType, DateTimeRange dates, String? speech) onSubmit;
 
   /// Who the request goes to, such as "HOD"
   final String sendTo;
 
-  const MicRecorderCard({super.key, required this.onSubmit, required this.sendTo});
+  const MicRecorderCard({super.key, required this.onPreview, required this.onSubmit, required this.sendTo});
 
   @override
   State<MicRecorderCard> createState() => _MicRecorderCardState();
@@ -27,7 +36,6 @@ class MicRecorderCard extends StatefulWidget {
 
 class _MicRecorderCardState extends State<MicRecorderCard> {
   final AudioRecorder _recorder = AudioRecorder();
-  final _elapsed = Stopwatch();
   Timer? _ticker;
 
   /// How loud the voice was, 0 to 1, ten times a second
@@ -36,9 +44,17 @@ class _MicRecorderCardState extends State<MicRecorderCard> {
   String? _path;
   String? _type;
   DateTimeRange? _dates;
-  bool _sending = false;
+
+  /// Belongs to exactly this recording, type and dates. Changing any of them drops it.
+  LetterPreview? _preview;
+  String? _previewError;
+
+  bool _busy = false;
 
   bool get _isRecording => _ticker != null;
+  Duration get _left => MicRecorderCard.limit - _tick * (_ticker?.tick ?? 0);
+
+  static const _tick = Duration(milliseconds: 100);
 
   @override
   void dispose() {
@@ -66,13 +82,11 @@ class _MicRecorderCardState extends State<MicRecorderCard> {
     );
     if (!mounted) return;
     _loudness.clear();
-    _elapsed
-      ..reset()
-      ..start();
     _ticker?.cancel();
     setState(() {
       _path = null;
-      _ticker = Timer.periodic(const Duration(milliseconds: 100), (_) => _measure());
+      _dropPreview();
+      _ticker = Timer.periodic(_tick, (_) => _left > Duration.zero ? _measure() : _stop());
     });
   }
 
@@ -85,9 +99,8 @@ class _MicRecorderCardState extends State<MicRecorderCard> {
 
   Future<void> _stop() async {
     // A second tap would get no file back and lose the recording
-    if (!_ticker!.isActive) return;
+    if (_ticker?.isActive != true) return;
     _ticker!.cancel();
-    _elapsed.stop();
     final path = await _recorder.stop();
     if (!mounted) return;
     setState(() {
@@ -117,17 +130,70 @@ class _MicRecorderCardState extends State<MicRecorderCard> {
       helpText: 'For one day, tap it twice',
       saveText: 'Done',
     );
-    if (dates != null && mounted) setState(() => _dates = dates);
+    if (dates == null || !mounted) return;
+    setState(() {
+      _dates = dates;
+      _dropPreview();
+    });
   }
 
-  Future<void> _send() async {
-    setState(() => _sending = true);
+  void _dropPreview() => _preview = _previewError = null;
+
+  void _clear() {
+    _path = _type = _dates = null;
+    _dropPreview();
+  }
+
+  Future<void> _readLetter() async {
     await VoicePlayer.stop();
-    final sent = await widget.onSubmit(_path!, _type!, _dates!);
+    if (_preview == null) {
+      setState(() {
+        _busy = true;
+        _previewError = null;
+      });
+      try {
+        _preview = await widget.onPreview(_path!, _type!, _dates!);
+      } catch (e) {
+        _previewError = e is String ? e : 'Check your internet connection.';
+      }
+      if (!mounted) return;
+      setState(() => _busy = false);
+    }
+    final preview = _preview;
+    if (preview == null || !mounted) return;
+
+    final choice = await reviewLetter(context, preview.letter, sendTo: widget.sendTo);
+    if (!mounted) return;
+    switch (choice) {
+      case LetterChoice.send:
+        await _send(preview.speech);
+      case LetterChoice.recordAgain:
+        await _recordAgain();
+      case LetterChoice.delete:
+        await _delete();
+      case null:
+    }
+  }
+
+  Future<void> _delete() async {
+    final sure = await confirm(
+      context,
+      title: 'Delete this recording?',
+      text: 'Nothing is sent to the ${widget.sendTo}.',
+      action: 'Delete',
+      danger: true,
+    );
+    if (sure && mounted) setState(_clear);
+  }
+
+  Future<void> _send(String? speech) async {
+    setState(() => _busy = true);
+    await VoicePlayer.stop();
+    final sent = await widget.onSubmit(_path!, _type!, _dates!, speech);
     if (!mounted) return;
     setState(() {
-      _sending = false;
-      if (sent) _path = _type = _dates = null;
+      _busy = false;
+      if (sent) _clear();
     });
   }
 
@@ -145,7 +211,7 @@ class _MicRecorderCardState extends State<MicRecorderCard> {
           Text('Request leave', style: text.titleLarge!.copyWith(color: Colors.white)),
           const SizedBox(height: 4),
           const Text(
-            'Say why you need leave, in your own words. You choose the type and dates next.',
+            'Say why you need leave, in Telugu or English. It becomes a letter that you read before sending.',
             style: TextStyle(color: Color(0xFFD6DFFA)),
           ),
           const SizedBox(height: 20),
@@ -168,7 +234,7 @@ class _MicRecorderCardState extends State<MicRecorderCard> {
           ),
           const SizedBox(height: 12),
           Text(
-            _isRecording ? '${clock(_elapsed.elapsed)}  Tap to finish' : 'Tap to record',
+            _isRecording ? '${clock(_left)} left  Tap to finish' : 'Tap to record',
             textAlign: TextAlign.center,
             style: text.titleMedium!.copyWith(
               color: Colors.white,
@@ -189,7 +255,7 @@ class _MicRecorderCardState extends State<MicRecorderCard> {
     return Panel(
       padding: const EdgeInsets.all(20),
       child: AbsorbPointer(
-        absorbing: _sending,
+        absorbing: _busy,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -211,7 +277,10 @@ class _MicRecorderCardState extends State<MicRecorderCard> {
                   ChoiceChip(
                     label: Text(type),
                     selected: _type == type,
-                    onSelected: (_) => setState(() => _type = type),
+                    onSelected: (_) => setState(() {
+                      _type = type;
+                      _dropPreview();
+                    }),
                     showCheckmark: false,
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
                     selectedColor: Brand.blue,
@@ -237,19 +306,25 @@ class _MicRecorderCardState extends State<MicRecorderCard> {
             ),
             const SizedBox(height: 24),
             FilledButton(
-              onPressed: ready ? _send : null,
-              child: _sending
+              onPressed: ready ? _readLetter : null,
+              child: _busy
                   ? const SizedBox.square(
                       dimension: 22,
-                      child: CircularProgressIndicator(strokeWidth: 3, color: Colors.white, semanticsLabel: 'Sending'),
+                      child: CircularProgressIndicator(strokeWidth: 3, color: Colors.white, semanticsLabel: 'Please wait'),
                     )
-                  : Text('Send to ${widget.sendTo}'),
+                  : const Text('Preview letter'),
             ),
+            if (_previewError != null) ...[
+              const SizedBox(height: 12),
+              Text(_previewError!, textAlign: TextAlign.center, style: const TextStyle(color: Brand.rose)),
+              const SizedBox(height: 8),
+              OutlinedButton(onPressed: () => _send(null), child: const Text('Send voice only')),
+            ],
             if (!ready)
               const Padding(
                 padding: EdgeInsets.only(top: 8),
                 child: Text(
-                  'Choose the type and dates to send.',
+                  'Choose the type and dates to see your letter.',
                   textAlign: TextAlign.center,
                   style: TextStyle(color: Brand.muted),
                 ),

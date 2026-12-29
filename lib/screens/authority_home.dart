@@ -8,6 +8,7 @@ import '../services/leave_service.dart';
 import '../theme.dart';
 import '../widgets/header_card.dart';
 import '../widgets/leave_status.dart';
+import '../widgets/letter_view.dart';
 import '../widgets/my_leave.dart';
 import '../widgets/voice_player.dart';
 
@@ -224,9 +225,16 @@ class _AuthorityHomeState extends State<AuthorityHome> {
           Text(app.dates ?? 'Dates not given', style: text.bodyLarge),
           Text('Sent ${shortDate(app.createdAt)}', style: const TextStyle(color: Brand.muted)),
           const SizedBox(height: 8),
-          VoicePlayer(
-            id: app.blobName,
-            load: () async => UrlSource(await _audioService.getFreshSasUrl(app.blobName)),
+          Row(
+            children: [
+              Expanded(
+                child: VoicePlayer(
+                  id: app.blobName,
+                  load: () async => UrlSource(await _audioService.getFreshSasUrl(app.blobName)),
+                ),
+              ),
+              if (app.letter != null) ...[const SizedBox(width: 8), LetterButton(app.letter!)],
+            ],
           ),
           const SizedBox(height: 12),
           Row(
@@ -291,6 +299,7 @@ class _AuthorityHomeState extends State<AuthorityHome> {
             children: [
               Expanded(child: LeaveStatus(app)),
               Text(shortDate(decidedAt), style: const TextStyle(color: Brand.muted)),
+              if (app.letter != null) ...[const SizedBox(width: 8), LetterButton(app.letter!)],
             ],
           ),
           if (app.isRejected && app.rejectionReason != null) RejectionReason(app.rejectionReason!),
